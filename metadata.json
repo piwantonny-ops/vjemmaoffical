@@ -1,0 +1,6 @@
+{
+  "name": "VJ Emma True Light Production – The Pride of Luo",
+  "description": "Stream and download Luo-translated movies, African cinema, Korean and Chinese dramas, and series on vjemma.site.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

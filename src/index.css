@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-royal-950: #0D061A;
+  --color-royal-900: #140A29;
+  --color-royal-850: #1D0F3A;
+  --color-royal-800: #281450;
+  --color-royal-700: #4C1D95;
+  --color-royal-600: #6D28D9;
+  --color-royal-500: #7C3AED;
+  --color-royal-400: #A78BFA;
+  --color-royal-300: #C4B5FD;
+  --color-royal-200: #DDD6FE;
+
+  --color-gold-500: #D4AF37;
+  --color-gold-400: #E5C158;
+  --color-gold-300: #F3D98B;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0D061A;
+  --bg-surface: #160B2C;
+  --bg-elevated: #211142;
+  --border-subtle: rgba(167, 139, 250, 0.16);
+  --border-strong: rgba(167, 139, 250, 0.3);
+}
+
+html, body {
+  background-color: var(--bg-canvas);
+  color: #F8FAFC;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom purple scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0D061A;
+}
+::-webkit-scrollbar-thumb {
+  background: #3B1B72;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #6D28D9;
+}
+
+/* Utility to hide horizontal row scrollbars cleanly */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

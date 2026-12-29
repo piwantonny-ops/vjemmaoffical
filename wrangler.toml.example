@@ -1,0 +1,35 @@
+# Cloudflare Workers + D1 + R2 Deployment Configuration Template
+# Copy to wrangler.toml when deploying https://vjemma.site to Cloudflare
+
+name = "vjemma-true-light"
+main = "worker/index.ts"
+compatibility_date = "2025-12-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vjemma_db"
+database_id = "YOUR_CLOUDFLARE_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MOVIES_BUCKET"
+bucket_name = "YOUR_EXISTING_R2_BUCKET_NAME"
+
+# Cron Triggers: expire subscriptions & clean up abandoned multipart uploads
+[triggers]
+crons = ["*/15 * * * *", "0 3 * * *"]
+
+# Set secrets securely using `wrangler secret put`:
+# wrangler secret put ADMIN_PASSCODE
+# wrangler secret put SESSION_SECRET
+# wrangler secret put R2_ACCESS_KEY_ID
+# wrangler secret put R2_SECRET_ACCESS_KEY
+# wrangler secret put INTESAPAY_API_KEY
+# wrangler secret put INTESAPAY_WEBHOOK_SECRET
+# wrangler secret put GOSENTEPAY_API_KEY
+# wrangler secret put GOSENTEPAY_SECRET_KEY
+# wrangler secret put EMAIL_API_KEY
