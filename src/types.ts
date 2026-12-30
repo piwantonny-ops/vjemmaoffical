@@ -94,6 +94,13 @@ export interface SubscriptionRecord {
   extensionReason?: string;
 }
 
+export interface PolicyConsentRecord {
+  termsVersion: number;
+  privacyVersion: number;
+  acceptedAt: string;
+  marketingOptIn: boolean;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -102,6 +109,7 @@ export interface UserProfile {
   status: 'active' | 'suspended';
   createdAt: string;
   subscription: SubscriptionRecord | null;
+  policyConsent?: PolicyConsentRecord | null;
 }
 
 export interface PaymentRecord {
@@ -177,6 +185,69 @@ export interface Advertisement {
   endsAt?: string;
 }
 
+export type BannerDisplayMode = 'contain' | 'cover' | 'custom';
+export type BannerBackgroundStyle = 'blur' | 'solid_purple' | 'solid_dark';
+export type BannerType = 'movie_promo' | 'business_promo' | 'announcement' | 'paid_ad';
+export type BannerHeightPreset = 'standard' | 'large' | 'cinema';
+
+export interface PromotionalBanner {
+  id: string;
+  title: string;
+  type: BannerType;
+  desktopImageUrl: string;
+  mobileImageUrl?: string;
+  destinationUrl: string;
+  displayMode: BannerDisplayMode;
+  backgroundStyle: BannerBackgroundStyle;
+  positionX: number; // 0-100 (%)
+  positionY: number; // 0-100 (%)
+  sortOrder: number;
+  durationSeconds: number;
+  startsAt?: string;
+  endsAt?: string;
+  isActive: boolean;
+  advertiserName?: string;
+  businessName?: string;
+  adRequestId?: string;
+  clicks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BannerCarouselSettings {
+  heightPreset: BannerHeightPreset;
+  autoSlide: boolean;
+  slideIntervalSeconds: number;
+  showArrows: boolean;
+  showDots: boolean;
+  transition: 'slide' | 'fade';
+  defaultDisplayMode: BannerDisplayMode;
+  defaultBackgroundStyle: BannerBackgroundStyle;
+  weeklyAdPriceUgx: number;
+}
+
+export interface AdBookingRequest {
+  id: string;
+  advertiserName: string;
+  businessName: string;
+  phone: string;
+  email: string;
+  imageUrl: string;
+  destinationUrl: string;
+  startDate: string;
+  durationWeeks: number;
+  weeklyPriceUgx: number;
+  totalPriceUgx: number;
+  description: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  paymentStatus: 'unpaid' | 'confirmed';
+  paymentRef: string;
+  adminNote: string;
+  bannerId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SocialPlatformLink {
   id: string;
   platform: 'youtube' | 'tiktok' | 'facebook' | 'instagram' | 'telegram' | 'whatsapp' | 'x';
@@ -213,12 +284,14 @@ export interface WebsiteSettings {
   announcement: string;
   supportEmail: string;
   supportPhone: string;
+  secondarySupportPhone?: string;
   seoTitle: string;
   seoDescription: string;
   emailProvider: 'resend' | 'brevo' | 'smtp';
   emailFrom: string;
   r2BucketName: string;
   r2PublicMediaUrl: string;
+  r2UploadWorkerUrl?: string;
   r2UploadPrefix: string;
   socialLinks: SocialPlatformLink[];
 }
@@ -252,3 +325,45 @@ export interface AuditLogItem {
   details: string;
   createdAt: string;
 }
+
+export interface PolicyVersionSnapshot {
+  version: number;
+  title: string;
+  summary: string;
+  content: string;
+  effectiveDate: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface LegalPolicy {
+  id: string;
+  slug: string;
+  title: string;
+  category: 'privacy' | 'commercial' | 'content' | 'support';
+  summary: string;
+  content: string;
+  effectiveDate: string;
+  version: number;
+  isPublished: boolean;
+  sortOrder: number;
+  updatedAt: string;
+  updatedBy: string;
+  history?: PolicyVersionSnapshot[];
+}
+
+export interface BusinessService {
+  id: string;
+  slug: string;
+  title: string;
+  tagline: string;
+  description: string;
+  highlights: string[];
+  pricingNote: string;
+  turnaround: string;
+  contactCta: string;
+  isEnabled: boolean;
+  sortOrder: number;
+}
+
+

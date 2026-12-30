@@ -15,6 +15,8 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: AuthMod
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [identifier, setIdentifier] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false); // Always unchecked by default
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,13 +24,24 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: AuthMod
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (mode === 'register' && !termsAccepted) {
+      setError('Please read and accept the Terms and Conditions and Privacy Policy to create your account.');
+      return;
+    }
     setBusy(true);
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const body =
         mode === 'login'
           ? { identifier: identifier.trim(), password }
-          : { name: name.trim(), phone: phone.trim(), email: email.trim(), password };
+          : {
+              name: name.trim(),
+              phone: phone.trim(),
+              email: email.trim(),
+              password,
+              termsAccepted,
+              marketingOptIn,
+            };
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -49,7 +62,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: AuthMod
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-[#A78BFA]/30 bg-[#160B2C] p-6 shadow-2xl">
+      <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#A78BFA]/30 bg-[#160B2C] p-6 shadow-2xl">
         <div className="flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-[#E5C158]">VJ Emma Account</p>
@@ -147,6 +160,53 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: AuthMod
               </button>
             </div>
           </div>
+
+          {mode === 'register' && (
+            <div className="space-y-2.5 rounded-xl border border-[#A78BFA]/20 bg-[#0D061A] p-3 text-xs text-[#DDD6FE]">
+              <label className="flex cursor-pointer items-start gap-2.5 leading-snug">
+                <input
+                  type="checkbox"
+                  required
+                  checked={termsAccepted}
+                  onChange={(e) => setTermsAccepted(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#7C3AED]"
+                />
+                <span>
+                  I have read and accept the{' '}
+                  <a
+                    href="/legal/terms-and-conditions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#E5C158] underline hover:text-white"
+                  >
+                    Terms and Conditions
+                  </a>{' '}
+                  and{' '}
+                  <a
+                    href="/legal/privacy-policy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#E5C158] underline hover:text-white"
+                  >
+                    Privacy Policy
+                  </a>
+                  .
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-[#A78BFA]/15 pt-2.5 leading-snug text-[#C4B5FD]">
+                <input
+                  type="checkbox"
+                  checked={marketingOptIn}
+                  onChange={(e) => setMarketingOptIn(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#7C3AED]"
+                />
+                <span>
+                  Optional: Send me movie release updates and promotions (you can opt out anytime).
+                </span>
+              </label>
+            </div>
+          )}
 
           {error && <p className="rounded-lg bg-red-500/15 px-3 py-2 text-xs text-red-200">{error}</p>}
 

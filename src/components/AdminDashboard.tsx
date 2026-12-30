@@ -7,8 +7,10 @@ import {
   KeyRound,
   LayoutDashboard,
   ListVideo,
+  Megaphone,
   MessageSquare,
   Pencil,
+  Scale,
   Settings,
   Shield,
   ShieldCheck,
@@ -18,14 +20,19 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdBookingRequest,
   AuditLogItem,
+  BannerCarouselSettings,
+  BusinessService,
   Category,
   CommentItem,
   Episode,
+  LegalPolicy,
   Movie,
   MovieRequest,
   PaymentGatewayConfig,
   PaymentRecord,
+  PromotionalBanner,
   SubscriptionPlan,
   UploadJob,
   UserProfile,
@@ -35,6 +42,7 @@ import type {
 } from '../types';
 import { formatBytes, formatKampalaDateTime, formatUgx } from '../utils/kampala';
 import { ChunkUploader } from './ChunkUploader';
+import { BannerAdminSection } from './BannerAdminSection';
 
 interface AdminOverviewData {
   admin?: { id: string; name: string; email: string; role: string; totpEnabled: boolean };
@@ -59,10 +67,15 @@ interface AdminOverviewData {
   uploads: UploadJob[];
   settings: WebsiteSettings;
   vaultStatus: VaultSecretStatus[];
+  policies: LegalPolicy[];
+  services: BusinessService[];
+  banners: PromotionalBanner[];
+  bannerSettings: BannerCarouselSettings;
+  adBookings: AdBookingRequest[];
   auditLogs: AuditLogItem[];
 }
 
-type AdminTab = 'overview' | 'movies' | 'uploads' | 'payments' | 'customers' | 'requests' | 'secrets' | 'settings';
+type AdminTab = 'overview' | 'movies' | 'banners' | 'uploads' | 'payments' | 'customers' | 'requests' | 'legal' | 'secrets' | 'settings';
 
 export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -164,6 +177,21 @@ export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
   // Settings draft
   const [settingsDraft, setSettingsDraft] = useState<WebsiteSettings | null>(null);
 
+  // Legal & Policies editor state
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string | null>(null);
+  const [policyDraft, setPolicyDraft] = useState<{
+    title: string;
+    summary: string;
+    effectiveDate: string;
+    content: string;
+    isPublished: boolean;
+  } | null>(null);
+
+  // Business services editor state
+  const [serviceDrafts, setServiceDrafts] = useState<
+    Record<string, { tagline: string; description: string; pricingNote: string; turnaround: string; isEnabled: boolean }>
+  >({});
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
@@ -186,6 +214,17 @@ export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
     const json = (await res.json()) as AdminOverviewData;
     setData(json);
     setSettingsDraft(json.settings);
+    if (json.policies && json.policies.length > 0 && !selectedPolicyId) {
+      const first = json.policies[0];
+      setSelectedPolicyId(first.id);
+      setPolicyDraft({
+        title: first.title,
+        summary: first.summary,
+        effectiveDate: first.effectiveDate,
+        content: first.content,
+        isPublished: first.isPublished,
+      });
+    }
     if (json.admin) {
       setAdminInfo({
         name: json.admin.name,
@@ -325,10 +364,12 @@ export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
   const navItems: { key: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
     { key: 'overview', label: 'Overview', icon: LayoutDashboard },
     { key: 'movies', label: 'Movies & Series', icon: Film },
+    { key: 'banners', label: 'Banners & Ads', icon: Megaphone },
     { key: 'uploads', label: '5 MiB Uploads', icon: UploadCloud },
     { key: 'payments', label: 'Payments & Plans', icon: CreditCard },
     { key: 'customers', label: 'Customers', icon: Users },
     { key: 'requests', label: 'Requests & Comments', icon: MessageSquare },
+    { key: 'legal', label: 'Legal & Policies', icon: Scale },
     { key: 'secrets', label: 'R2 & Secrets Vault', icon: KeyRound },
     { key: 'settings', label: 'Settings & Fields', icon: Settings },
   ];
@@ -1299,35 +1340,368 @@ export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
                     );
                   })}
                 </div>
-                <button
-                  onClick={async () => {
-                    const payload: Record<string, string> = {};
-                    for (const f of group.fields) {
-                      if (vaultDraft[f.key]?.trim()) payload[f.key] = vaultDraft[f.key].trim();
-                    }
-                    if (Object.keys(payload).length === 0) {
-                      showToast('Enter at least one value before saving.');
-                      return;
-                    }
-                    await fetch('/api/admin/vault', {
-                      method: 'PATCH',
-                      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-                      body: JSON.stringify(payload),
-                    });
-                    setVaultDraft((prev) => {
-                      const next = { ...prev };
-                      for (const f of group.fields) delete next[f.key];
-                      return next;
-                    });
-                    showToast('Secrets encrypted and stored on the server.');
-                    fetchOverview(adminToken);
-                  }}
-                  className="rounded-lg bg-[#7C3AED] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6D28D9]"
-                >
-                  Save Encrypted Secrets
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={async () => {
+                      const payload: Record<string, string> = {};
+                      for (const f of group.fields) {
+                        if (vaultDraft[f.key]?.trim()) payload[f.key] = vaultDraft[f.key].trim();
+                      }
+                      if (Object.keys(payload).length === 0) {
+                        showToast('Enter at least one value before saving.');
+                        return;
+                      }
+                      await fetch('/api/admin/vault', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+                        body: JSON.stringify(payload),
+                      });
+                      setVaultDraft((prev) => {
+                        const next = { ...prev };
+                        for (const f of group.fields) delete next[f.key];
+                        return next;
+                      });
+                      showToast('Secrets encrypted and stored on the server.');
+                      fetchOverview(adminToken);
+                    }}
+                    className="rounded-lg bg-[#7C3AED] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6D28D9]"
+                  >
+                    Save Encrypted Secrets
+                  </button>
+                  {group.title.toLowerCase().includes('r2') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await fetch('/api/admin/r2/test', {
+                            method: 'POST',
+                            headers: { Authorization: `Bearer ${adminToken}` },
+                          });
+                          const d = await res.json();
+                          showToast(d.message || (res.ok ? 'R2 connected!' : 'R2 connection check failed.'));
+                        } catch {
+                          showToast('Could not reach R2 test endpoint.');
+                        }
+                      }}
+                      className="rounded-lg border border-[#D4AF37]/45 bg-[#2A1052] px-4 py-2 text-xs font-semibold text-[#F3D98B] hover:bg-[#3B0764]"
+                    >
+                      Test R2 Connection
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
+          </div>
+        ) : tab === 'banners' ? (
+          <BannerAdminSection
+            adminToken={adminToken}
+            banners={data.banners || []}
+            bannerSettings={
+              data.bannerSettings || {
+                heightPreset: 'large',
+                autoSlide: true,
+                slideIntervalSeconds: 6,
+                showArrows: true,
+                showDots: true,
+                transition: 'fade',
+                defaultDisplayMode: 'contain',
+                defaultBackgroundStyle: 'blur',
+                weeklyAdPriceUgx: 15000,
+              }
+            }
+            adBookings={data.adBookings || []}
+            onRefresh={() => fetchOverview(adminToken)}
+            onToast={showToast}
+          />
+        ) : tab === 'legal' ? (
+          <div className="space-y-6">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Legal, Policies &amp; Business Services</h1>
+              <p className="mt-1 text-xs text-[#CBD5E1]">
+                Edit, publish/unpublish, review history, and restore earlier versions of all 12 required policy pages. Use <code className="text-[#E5C158]">## Heading</code> for section headings and <code className="text-[#E5C158]">- Item</code> for bullet points.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[280px_1fr]">
+              <div className="space-y-1.5 rounded-xl border border-[#A78BFA]/20 bg-[#160B2C] p-3">
+                {data.policies.map((pol) => {
+                  const active = pol.id === selectedPolicyId;
+                  return (
+                    <button
+                      key={pol.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPolicyId(pol.id);
+                        setPolicyDraft({
+                          title: pol.title,
+                          summary: pol.summary,
+                          effectiveDate: pol.effectiveDate,
+                          content: pol.content,
+                          isPublished: pol.isPublished,
+                        });
+                      }}
+                      className={`w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                        active ? 'bg-[#7C3AED] text-white' : 'text-[#DDD6FE] hover:bg-[#281450]'
+                      }`}
+                    >
+                      <p className="font-semibold truncate">{pol.title}</p>
+                      <p className={`text-[10px] ${active ? 'text-[#EDE9FE]' : 'text-[#94A3B8]'}`}>
+                        v{pol.version} · {pol.isPublished ? 'Published' : 'Draft'} · {pol.effectiveDate}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedPolicyId && policyDraft && (() => {
+                const activePol = data.policies.find((p) => p.id === selectedPolicyId);
+                return (
+                  <div className="space-y-3 rounded-xl border border-[#A78BFA]/25 bg-[#160B2C] p-5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[#E5C158]">
+                        /legal/{activePol?.slug} · v{activePol?.version}
+                      </span>
+                      <a
+                        href={`/legal/${activePol?.slug}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#C4B5FD] underline hover:text-white"
+                      >
+                        Preview Live Page →
+                      </a>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[#C4B5FD]">Policy Title</label>
+                        <input
+                          value={policyDraft.title}
+                          onChange={(e) => setPolicyDraft({ ...policyDraft, title: e.target.value })}
+                          className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[#C4B5FD]">Effective Date</label>
+                        <input
+                          type="date"
+                          value={policyDraft.effectiveDate}
+                          onChange={(e) => setPolicyDraft({ ...policyDraft, effectiveDate: e.target.value })}
+                          className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#C4B5FD]">Short Summary (SEO &amp; Social Preview)</label>
+                      <input
+                        value={policyDraft.summary}
+                        onChange={(e) => setPolicyDraft({ ...policyDraft, summary: e.target.value })}
+                        className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#C4B5FD]">Policy Content (Plain Structured Text)</label>
+                      <textarea
+                        rows={14}
+                        value={policyDraft.content}
+                        onChange={(e) => setPolicyDraft({ ...policyDraft, content: e.target.value })}
+                        className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] p-3 font-mono text-xs leading-relaxed text-white"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="flex items-center gap-2 text-[#DDD6FE]">
+                        <input
+                          type="checkbox"
+                          checked={policyDraft.isPublished}
+                          onChange={(e) => setPolicyDraft({ ...policyDraft, isPublished: e.target.checked })}
+                        />
+                        Published &amp; visible to customers
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextPublished = !policyDraft.isPublished;
+                            const res = await fetch(`/api/admin/policies/${selectedPolicyId}`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+                              body: JSON.stringify({ isPublished: nextPublished }),
+                            });
+                            if (res.ok) {
+                              setPolicyDraft({ ...policyDraft, isPublished: nextPublished });
+                              showToast(nextPublished ? 'Policy published.' : 'Policy unpublished (draft).');
+                              fetchOverview(adminToken);
+                            } else {
+                              const err = await res.json();
+                              showToast(err.error || 'Could not update policy status.');
+                            }
+                          }}
+                          className="rounded-lg border border-[#A78BFA]/30 bg-[#0D061A] px-3.5 py-2.5 font-semibold text-[#DDD6FE] hover:bg-[#281450]"
+                        >
+                          {policyDraft.isPublished ? 'Unpublish' : 'Publish Now'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await fetch(`/api/admin/policies/${selectedPolicyId}`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+                              body: JSON.stringify(policyDraft),
+                            });
+                            if (res.ok) {
+                              showToast(`Saved "${policyDraft.title}" (published=${policyDraft.isPublished}).`);
+                              fetchOverview(adminToken);
+                            } else {
+                              const err = await res.json();
+                              showToast(err.error || 'Could not update policy.');
+                            }
+                          }}
+                          className="rounded-lg bg-[#7C3AED] px-5 py-2.5 font-semibold text-white hover:bg-[#6D28D9]"
+                        >
+                          Save &amp; Update Policy
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Version History & 1-Click Restore */}
+                    {activePol && (
+                      <div className="mt-4 border-t border-[#A78BFA]/15 pt-4">
+                        <p className="mb-2 text-xs font-semibold text-[#E5C158]">
+                          Version History ({activePol.history?.length || 0} saved previous version{(activePol.history?.length || 0) === 1 ? '' : 's'})
+                        </p>
+                        {!activePol.history || activePol.history.length === 0 ? (
+                          <p className="text-[11px] text-[#94A3B8]">
+                            No previous snapshots yet. Every time you save an update, the previous version is kept here so you can restore it.
+                          </p>
+                        ) : (
+                          <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                            {activePol.history.map((snap) => (
+                              <div
+                                key={`${snap.version}-${snap.updatedAt}`}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#A78BFA]/15 bg-[#0D061A] px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-white">
+                                    v{snap.version} — {snap.title}
+                                  </p>
+                                  <p className="text-[10px] text-[#94A3B8]">
+                                    Effective {snap.effectiveDate} · Saved {formatKampalaDateTime(snap.updatedAt)} by {snap.updatedBy}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await fetch(`/api/admin/policies/${activePol.id}/restore`, {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+                                      body: JSON.stringify({ version: snap.version }),
+                                    });
+                                    const json = await res.json();
+                                    if (res.ok && json.policy) {
+                                      setPolicyDraft({
+                                        title: json.policy.title,
+                                        summary: json.policy.summary,
+                                        effectiveDate: json.policy.effectiveDate,
+                                        content: json.policy.content,
+                                        isPublished: json.policy.isPublished,
+                                      });
+                                      showToast(`Restored v${snap.version} as new v${json.policy.version}.`);
+                                      fetchOverview(adminToken);
+                                    } else {
+                                      showToast(json.error || 'Could not restore version.');
+                                    }
+                                  }}
+                                  className="rounded bg-[#281450] px-2.5 py-1 text-[11px] font-semibold text-[#E5C158] hover:bg-[#7C3AED] hover:text-white"
+                                >
+                                  Restore v{snap.version}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Studio & Business Services Quick Editor */}
+            <div className="space-y-4 rounded-xl border border-[#E5C158]/25 bg-[#160B2C] p-5">
+              <div>
+                <h2 className="font-display text-lg font-bold text-white">Studio &amp; Business Services</h2>
+                <p className="text-xs text-[#C4B5FD]">
+                  Manage Audio Production, Video Production, Computer Training, and Secretarial Services displayed on the website.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {data.services.map((srv) => {
+                  const draft = serviceDrafts[srv.id] || {
+                    tagline: srv.tagline,
+                    description: srv.description,
+                    pricingNote: srv.pricingNote,
+                    turnaround: srv.turnaround,
+                    isEnabled: srv.isEnabled,
+                  };
+                  return (
+                    <div key={srv.id} className="space-y-2.5 rounded-lg bg-[#0D061A] p-4 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-display text-base font-bold text-white">{srv.title}</h3>
+                        <label className="flex items-center gap-1.5 text-[#DDD6FE]">
+                          <input
+                            type="checkbox"
+                            checked={draft.isEnabled}
+                            onChange={(e) => setServiceDrafts({ ...serviceDrafts, [srv.id]: { ...draft, isEnabled: e.target.checked } })}
+                          />
+                          Visible
+                        </label>
+                      </div>
+                      <input
+                        value={draft.tagline}
+                        onChange={(e) => setServiceDrafts({ ...serviceDrafts, [srv.id]: { ...draft, tagline: e.target.value } })}
+                        placeholder="Tagline"
+                        className="w-full rounded border border-[#A78BFA]/25 bg-[#160B2C] px-2.5 py-1.5 text-white"
+                      />
+                      <textarea
+                        rows={2}
+                        value={draft.description}
+                        onChange={(e) => setServiceDrafts({ ...serviceDrafts, [srv.id]: { ...draft, description: e.target.value } })}
+                        className="w-full rounded border border-[#A78BFA]/25 bg-[#160B2C] px-2.5 py-1.5 text-white"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          value={draft.pricingNote}
+                          onChange={(e) => setServiceDrafts({ ...serviceDrafts, [srv.id]: { ...draft, pricingNote: e.target.value } })}
+                          placeholder="Pricing note"
+                          className="rounded border border-[#A78BFA]/25 bg-[#160B2C] px-2.5 py-1.5 text-white"
+                        />
+                        <input
+                          value={draft.turnaround}
+                          onChange={(e) => setServiceDrafts({ ...serviceDrafts, [srv.id]: { ...draft, turnaround: e.target.value } })}
+                          placeholder="Turnaround"
+                          className="rounded border border-[#A78BFA]/25 bg-[#160B2C] px-2.5 py-1.5 text-white"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await fetch(`/api/admin/services/${srv.id}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+                            body: JSON.stringify(draft),
+                          });
+                          if (res.ok) {
+                            showToast(`Updated service: ${srv.title}.`);
+                            fetchOverview(adminToken);
+                          }
+                        }}
+                        className="rounded-lg bg-[#7C3AED] px-3.5 py-1.5 font-semibold text-white hover:bg-[#6D28D9]"
+                      >
+                        Save Service
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="space-y-6">
@@ -1369,8 +1743,16 @@ export function AdminDashboard({ onExitToSite }: { onExitToSite: () => void }) {
                     <input value={settingsDraft.supportEmail} onChange={(e) => setSettingsDraft({ ...settingsDraft, supportEmail: e.target.value })} placeholder="support@vjemma.site" className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-xs text-white" />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs text-[#C4B5FD]">Support Phone</label>
-                    <input value={settingsDraft.supportPhone} onChange={(e) => setSettingsDraft({ ...settingsDraft, supportPhone: e.target.value })} placeholder="+256 700 000 000" className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-xs text-white" />
+                    <label className="mb-1 block text-xs text-[#C4B5FD]">R2 Upload Worker URL (Legacy Read-Only)</label>
+                    <input value={settingsDraft.r2UploadWorkerUrl || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, r2UploadWorkerUrl: e.target.value })} placeholder="https://vjemma-upload.piwantonny.workers.dev" className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#C4B5FD]">Main WhatsApp / Support Phone</label>
+                    <input value={settingsDraft.supportPhone} onChange={(e) => setSettingsDraft({ ...settingsDraft, supportPhone: e.target.value })} placeholder="+256 776 043 203" className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#C4B5FD]">Secondary WhatsApp Line</label>
+                    <input value={settingsDraft.secondarySupportPhone || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, secondarySupportPhone: e.target.value })} placeholder="+256 779 818 746" className="w-full rounded-lg border border-[#A78BFA]/25 bg-[#0D061A] px-3 py-2 text-xs text-white" />
                   </div>
                   <div className="sm:col-span-2">
                     <label className="mb-1 block text-xs text-[#C4B5FD]">Customer Announcement Banner</label>

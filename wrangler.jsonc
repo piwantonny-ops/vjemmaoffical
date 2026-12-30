@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "vjemma-site",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/movie/*",
+      "/legal/*",
+      "/services",
+      "/services/*",
+      "/advertise",
+      "/advertise/*",
+      "/sitemap.xml",
+      "/robots.txt"
+    ]
+  },
+  "r2_buckets": [
+    {
+      "binding": "MOVIES_BUCKET",
+      "bucket_name": "vjemma-movies"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vjemma-production-db",
+      "database_id": "REPLACE_WITH_YOUR_CLOUDFLARE_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/15 * * * *",
+      "0 3 * * *"
+    ]
+  },
+  "vars": {
+    "APP_URL": "https://vjemma.site",
+    "R2_BUCKET_NAME": "vjemma-movies",
+    "R2_PUBLIC_MEDIA_URL": "https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev",
+    "R2_UPLOAD_WORKER_URL": "https://vjemma-upload.piwantonny.workers.dev",
+    "R2_NEW_UPLOAD_PREFIX": "vjemma/uploads",
+    "GOSENTEPAY_ENV": "sandbox",
+    "INTESAPAY_ENV": "sandbox",
+    "INTESAPAY_BASE_URL": "https://api-test.intesapay.io/api/v1",
+    "EMAIL_PROVIDER": "resend",
+    "EMAIL_FROM": "noreply@vjemma.site"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

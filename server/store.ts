@@ -2,21 +2,28 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
+  AdBookingRequest,
   Advertisement,
   AuditLogItem,
+  BannerCarouselSettings,
+  BusinessService,
   Category,
   CommentItem,
+  LegalPolicy,
   Movie,
   MovieRequest,
   NotificationItem,
   PaymentGatewayConfig,
   PaymentRecord,
+  PolicyConsentRecord,
+  PromotionalBanner,
   SocialPlatformLink,
   SubscriptionPlan,
   SubscriptionRecord,
   UploadJob,
   WebsiteSettings,
 } from '../src/types';
+import { DEFAULT_BUSINESS_SERVICES, DEFAULT_LEGAL_POLICIES } from './legalDefaults';
 
 export interface StoredUser {
   id: string;
@@ -26,6 +33,7 @@ export interface StoredUser {
   passwordHash: string;
   status: 'active' | 'suspended';
   createdAt: string;
+  policyConsent?: PolicyConsentRecord | null;
 }
 
 export interface StoredAdmin {
@@ -90,11 +98,16 @@ export interface DatabaseState {
   commentReports: { id: string; commentId: string; userId: string; reason: string; createdAt: string }[];
   movieRequests: MovieRequest[];
   advertisements: Advertisement[];
+  banners: PromotionalBanner[];
+  bannerSettings: BannerCarouselSettings;
+  adBookings: AdBookingRequest[];
   notifications: NotificationItem[];
   uploads: StoredUploadJob[];
   auditLogs: AuditLogItem[];
   settings: WebsiteSettings;
   vault: Record<string, { encrypted: string; masked: string; updatedAt: string }>;
+  policies: LegalPolicy[];
+  services: BusinessService[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -177,7 +190,176 @@ const DEFAULT_CATEGORIES: Category[] = [
 
 const SAMPLE_HLS_STREAM = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8';
 
+// Real existing catalog items imported read-only from piwantonny-ops/vjemma-site (zero R2 mutations)
+const LEGACY_CATALOG_MOVIES: Movie[] = [
+  {
+    id: 'grace-abounding',
+    slug: 'grace-abounding',
+    title: 'Grace Abounding',
+    description:
+      'Grace Abounding — translated by VJ Emma. A gripping story full of twists, courage and emotion that will keep you watching until the very end.',
+    contentType: 'movie',
+    releaseYear: 2023,
+    country: 'Uganda',
+    language: 'Luo Translated',
+    director: 'VJ Emma True Light',
+    actors: [],
+    durationMinutes: 163,
+    videoQuality: '1080p',
+    sourceFormat: 'MKV',
+    posterUrl: '/posters/grace-abounding.jpg',
+    bannerUrl: '/posters/banner-true-luo.jpg',
+    categories: ['luo-translated', 'christian-movies'],
+    isFeatured: true,
+    isTrending: true,
+    isPublished: true,
+    viewsCount: 4120,
+    likesCount: 418,
+    sharesCount: 164,
+    processingStatus: 'ready',
+    subtitles: [],
+    renditions: [
+      {
+        quality: 'Source',
+        format: 'MKV',
+        url: 'https://vjemma-upload.piwantonny.workers.dev/a0b1fc81-d813-4e9f-a4ae-b1bbeb7853ea-RING-OF-FIRE-EP22-VJ-EMMA.mkv',
+        sizeLabel: 'Existing R2 MKV',
+      },
+    ],
+    isLegacyR2: true,
+    r2Key: 'a0b1fc81-d813-4e9f-a4ae-b1bbeb7853ea-RING-OF-FIRE-EP22-VJ-EMMA.mkv',
+    createdAt: '2026-10-25T10:00:00.000Z',
+  },
+  {
+    id: 'god-of-war',
+    slug: 'god-of-war-4',
+    title: 'GOD OF WAR 4',
+    description:
+      'God of War (also known as Musin or Warrior K) is a South Korean historical drama series translated into Luo by VJ Emma True Light Production.',
+    contentType: 'movie',
+    releaseYear: 2026,
+    country: 'South Korea',
+    language: 'Luo Translated',
+    director: 'VJ Emma True Light',
+    actors: [],
+    durationMinutes: 60,
+    videoQuality: '1080p',
+    sourceFormat: 'MP4',
+    posterUrl: '/posters/god-of-war.jpg',
+    bannerUrl: '/posters/banner-true-luo.jpg',
+    categories: ['luo-translated', 'korean-dramas', 'action', 'war-movies'],
+    isFeatured: true,
+    isTrending: true,
+    isPublished: true,
+    viewsCount: 5340,
+    likesCount: 625,
+    sharesCount: 245,
+    processingStatus: 'ready',
+    subtitles: [],
+    renditions: [
+      {
+        quality: '720p',
+        format: 'MP4',
+        url: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/GOD%20OF%20WAR%20EP21%20VJ%20EMMA.mp4',
+        sizeLabel: 'Existing R2 MP4',
+      },
+    ],
+    isLegacyR2: true,
+    r2Key: 'GOD OF WAR EP21 VJ EMMA.mp4',
+    createdAt: '2026-11-08T08:00:00.000Z',
+  },
+  {
+    id: 'immortal-world',
+    slug: 'immortal-world',
+    title: 'Immortal World',
+    description:
+      "The story follows Xiao Chen, an ordinary young mortal who gets abruptly pulled into the mysterious and dangerous World of Immortals after an immortal figure shatters space-time and severs his ties to the mortal realm. While trying to escape the pursuit of figures like the Royal Heavenly Maiden Zhao Lin'er, he lands on the perilous Dragon Island and begins a brutal path of cultivation and survival.",
+    contentType: 'series',
+    releaseYear: 2024,
+    country: 'China',
+    language: 'Luo Translated',
+    director: 'VJ Emma True Light',
+    actors: [],
+    durationMinutes: 23,
+    videoQuality: '720p',
+    sourceFormat: 'MP4',
+    posterUrl: '/posters/immortal-world.webp',
+    bannerUrl: '/posters/banner-true-luo.jpg',
+    categories: ['luo-translated', 'chinese-dramas', 'action', 'adventure', 'tv-series'],
+    isFeatured: true,
+    isTrending: true,
+    isPublished: true,
+    viewsCount: 3890,
+    likesCount: 412,
+    sharesCount: 152,
+    processingStatus: 'ready',
+    subtitles: [],
+    renditions: [
+      {
+        quality: '720p',
+        format: 'MP4',
+        url: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/GOD%20OF%20WAR%20EP21%20VJ%20EMMA.mp4',
+        sizeLabel: 'Existing R2 MP4',
+      },
+    ],
+    episodes: [
+      {
+        id: 'ab219b7m76oa',
+        seasonNumber: 1,
+        episodeNumber: 1,
+        title: 'immortal world 1',
+        description: 'Season 1, Episode 1 — imported from existing Cloudflare R2 storage.',
+        durationMinutes: 23,
+        thumbnailUrl: '/posters/immortal-world.webp',
+        renditions: [
+          {
+            quality: '720p',
+            format: 'MP4',
+            url: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/GOD%20OF%20WAR%20EP21%20VJ%20EMMA.mp4',
+            sizeLabel: 'Existing R2 MP4',
+          },
+        ],
+        processingStatus: 'ready',
+      },
+    ],
+    isLegacyR2: true,
+    r2Key: 'GOD OF WAR EP21 VJ EMMA.mp4',
+    createdAt: '2026-11-01T12:00:00.000Z',
+  },
+  {
+    id: 'blood-river',
+    slug: 'blood-river',
+    title: 'BLOOD RIVER',
+    description:
+      'Action-packed adventure drama imported from the original VJ Emma catalog. Ready for direct stream link assignment in Admin.',
+    contentType: 'movie',
+    releaseYear: 2026,
+    country: 'International',
+    language: 'Luo Translated',
+    director: 'VJ Emma True Light',
+    actors: [],
+    durationMinutes: 105,
+    videoQuality: '1080p',
+    sourceFormat: 'MP4',
+    posterUrl: '/posters/blood-river.jpg',
+    bannerUrl: '/posters/banner-true-luo.jpg',
+    categories: ['luo-translated', 'action', 'adventure'],
+    isFeatured: false,
+    isTrending: true,
+    isPublished: true,
+    viewsCount: 2410,
+    likesCount: 290,
+    sharesCount: 98,
+    processingStatus: 'ready',
+    subtitles: [],
+    renditions: [],
+    isLegacyR2: true,
+    createdAt: '2026-11-07T09:00:00.000Z',
+  },
+];
+
 const DEFAULT_MOVIES: Movie[] = [
+  ...LEGACY_CATALOG_MOVIES,
   {
     id: 'mov_pride_of_luo',
     slug: 'the-pride-of-luo-rising-crown',
@@ -483,7 +665,7 @@ const DEFAULT_PLANS: SubscriptionPlan[] = [
     name: '3 Days Pass',
     durationDays: 3,
     priceUgx: 3000,
-    description: 'Full weekend binge access including Luo series and downloads.',
+    description: 'Three full days of Luo movies, TV series, and offline downloads.',
     allowDownloads: true,
     maxQuality: '1080p',
     isEnabled: true,
@@ -493,20 +675,89 @@ const DEFAULT_PLANS: SubscriptionPlan[] = [
     name: '1 Week Pass',
     durationDays: 7,
     priceUgx: 7000,
-    description: 'Seven days of uninterrupted Full HD movies, series, and offline downloads.',
+    description: 'Seven days of uninterrupted Full HD movies, series, and downloads.',
     allowDownloads: true,
     maxQuality: '1080p',
     isEnabled: true,
   },
   {
     id: 'plan_30d',
-    name: '1 Month VIP',
+    name: '1 Month Pass',
     durationDays: 30,
     priceUgx: 15000,
-    description: 'Best value monthly membership with 1080p streaming, downloads, and priority movie requests.',
+    description: 'Best value 30-day membership with Full HD streaming, downloads, and movie requests.',
     allowDownloads: true,
     maxQuality: '1080p',
     isEnabled: true,
+  },
+];
+
+const DEFAULT_BANNER_SETTINGS: BannerCarouselSettings = {
+  heightPreset: 'large',
+  autoSlide: true,
+  slideIntervalSeconds: 6,
+  showArrows: true,
+  showDots: true,
+  transition: 'fade',
+  defaultDisplayMode: 'contain',
+  defaultBackgroundStyle: 'blur',
+  weeklyAdPriceUgx: 15000,
+};
+
+const DEFAULT_BANNERS: PromotionalBanner[] = [
+  {
+    id: 'bnr_true_luo_main',
+    title: 'VJ Emma True Light Production',
+    type: 'business_promo',
+    desktopImageUrl: '/posters/banner-true-luo.jpg',
+    mobileImageUrl: '/posters/banner-true-luo.jpg',
+    destinationUrl: '#catalog',
+    displayMode: 'contain',
+    backgroundStyle: 'blur',
+    positionX: 50,
+    positionY: 50,
+    sortOrder: 1,
+    durationSeconds: 6,
+    isActive: true,
+    clicks: 0,
+    createdAt: '2026-12-20T08:00:00.000Z',
+    updatedAt: '2026-12-20T08:00:00.000Z',
+  },
+  {
+    id: 'bnr_grace_abounding',
+    title: 'Grace Abounding',
+    type: 'movie_promo',
+    desktopImageUrl: '/posters/grace-abounding.jpg',
+    mobileImageUrl: '/posters/grace-abounding.jpg',
+    destinationUrl: '/movie/grace-abounding',
+    displayMode: 'contain',
+    backgroundStyle: 'blur',
+    positionX: 50,
+    positionY: 50,
+    sortOrder: 2,
+    durationSeconds: 6,
+    isActive: true,
+    clicks: 0,
+    createdAt: '2026-12-21T08:00:00.000Z',
+    updatedAt: '2026-12-21T08:00:00.000Z',
+  },
+  {
+    id: 'bnr_god_of_war',
+    title: 'GOD OF WAR 4',
+    type: 'movie_promo',
+    desktopImageUrl: '/posters/god-of-war.jpg',
+    mobileImageUrl: '/posters/god-of-war.jpg',
+    destinationUrl: '/movie/god-of-war-4',
+    displayMode: 'contain',
+    backgroundStyle: 'blur',
+    positionX: 50,
+    positionY: 50,
+    sortOrder: 3,
+    durationSeconds: 6,
+    isActive: true,
+    clicks: 0,
+    createdAt: '2026-12-22T08:00:00.000Z',
+    updatedAt: '2026-12-22T08:00:00.000Z',
   },
 ];
 
@@ -590,19 +841,19 @@ const DEFAULT_SOCIAL_LINKS: SocialPlatformLink[] = [
     id: 'soc_yt',
     platform: 'youtube',
     label: 'YouTube',
-    handle: '@VJEmmaTrueLight',
-    url: 'https://www.youtube.com/@VJEmmaTrueLight',
+    handle: '@vjemmaofficial',
+    url: 'https://youtube.com/@vjemmaofficial',
     isEnabled: true,
     description: 'Watch trailers, Luo movie previews, and behind-the-scenes clips.',
   },
   {
     id: 'soc_wa',
     platform: 'whatsapp',
-    label: 'WhatsApp Channel',
-    handle: 'VJ Emma Updates',
-    url: 'https://whatsapp.com/',
+    label: 'WhatsApp Main',
+    handle: '+256 776 043 203',
+    url: 'https://wa.me/256776043203',
     isEnabled: true,
-    description: 'Get instant alerts when new Luo-translated movies drop.',
+    description: 'Direct support & instant alerts when new Luo-translated movies drop.',
   },
   {
     id: 'soc_tg',
@@ -626,8 +877,8 @@ const DEFAULT_SOCIAL_LINKS: SocialPlatformLink[] = [
     id: 'soc_tt',
     platform: 'tiktok',
     label: 'TikTok',
-    handle: '@vjemmaluo',
-    url: 'https://www.tiktok.com/',
+    handle: '@vjemmaoffical',
+    url: 'https://www.tiktok.com/@vjemmaoffical',
     isEnabled: true,
     description: 'Short Luo movie highlights, comedy clips, and trailers.',
   },
@@ -658,14 +909,16 @@ const DEFAULT_SETTINGS: WebsiteSettings = {
   primaryColor: '#7C3AED',
   accentColor: '#D4AF37',
   announcement: 'Pay seamlessly with MTN MoMo & Airtel Money via IntesaPay or GoSentePay. Instant activation in EAT (Uganda time).',
-  supportEmail: 'support@vjemma.site',
+  supportEmail: 'vjemmaoffical22000@gmail.com',
   supportPhone: '+256 776 043 203',
+  secondarySupportPhone: '+256 779 818 746',
   seoTitle: 'VJ Emma True Light Production – The Pride of Luo | Luo Movie Translations',
   seoDescription: 'Watch and download VJ Emma Luo translated movies, African cinema, Korean dramas, Chinese dramas, action, war, Christian movies and series on vjemma.site.',
   emailProvider: 'resend',
   emailFrom: 'noreply@vjemma.site',
-  r2BucketName: process.env.R2_BUCKET_NAME || 'vjemma-movies-r2',
-  r2PublicMediaUrl: process.env.R2_PUBLIC_MEDIA_URL || 'https://media.vjemma.site',
+  r2BucketName: process.env.R2_BUCKET_NAME || 'vjemma-movies',
+  r2PublicMediaUrl: process.env.R2_PUBLIC_MEDIA_URL || 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev',
+  r2UploadWorkerUrl: process.env.R2_UPLOAD_WORKER_URL || 'https://vjemma-upload.piwantonny.workers.dev',
   r2UploadPrefix: process.env.R2_NEW_UPLOAD_PREFIX || 'vjemma/uploads',
   socialLinks: DEFAULT_SOCIAL_LINKS,
 };
@@ -711,7 +964,7 @@ function createInitialState(): DatabaseState {
       {
         id: 'ad_home_1',
         title: 'Subscribe to our Official YouTube Channel',
-        targetUrl: 'https://www.youtube.com/@VJEmmaTrueLight',
+        targetUrl: 'https://www.youtube.com/@vjemmaofficial',
         placement: 'home_banner',
         description: 'Watch free official trailers and Luo premiere announcements every week.',
         isEnabled: true,
@@ -719,6 +972,9 @@ function createInitialState(): DatabaseState {
         clicks: 184,
       },
     ],
+    banners: DEFAULT_BANNERS.map((b) => ({ ...b })),
+    bannerSettings: { ...DEFAULT_BANNER_SETTINGS },
+    adBookings: [],
     notifications: [
       {
         id: 'notif_1',
@@ -733,6 +989,8 @@ function createInitialState(): DatabaseState {
     auditLogs: [],
     settings: DEFAULT_SETTINGS,
     vault: {},
+    policies: DEFAULT_LEGAL_POLICIES.map((p) => ({ ...p })),
+    services: DEFAULT_BUSINESS_SERVICES.map((s) => ({ ...s, highlights: [...s.highlights] })),
   };
 }
 
@@ -743,8 +1001,72 @@ export function getDb(): DatabaseState {
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as DatabaseState;
-      cachedState = { ...createInitialState(), ...parsed };
+      const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+      const initial = createInitialState();
+      const mergedMovies = Array.isArray(parsed.movies) ? [...parsed.movies] : [...initial.movies];
+      const existingIds = new Set(mergedMovies.map((m) => m.id));
+      for (const legacy of LEGACY_CATALOG_MOVIES) {
+        if (!existingIds.has(legacy.id)) {
+          mergedMovies.unshift(legacy);
+        }
+      }
+      const mergedSettings: WebsiteSettings = {
+        ...initial.settings,
+        ...(parsed.settings || {}),
+        secondarySupportPhone: parsed.settings?.secondarySupportPhone || initial.settings.secondarySupportPhone,
+        r2UploadWorkerUrl: parsed.settings?.r2UploadWorkerUrl || initial.settings.r2UploadWorkerUrl,
+      };
+      // Non-destructively upgrade untouched system policies to latest defaults & backfill any missing policy (including #12 Advertising Policy)
+      const mergedPolicies: LegalPolicy[] = Array.isArray(parsed.policies)
+        ? parsed.policies.map((p) => {
+            const def = DEFAULT_LEGAL_POLICIES.find((d) => d.slug === p.slug);
+            const hasContent = typeof p.content === 'string' && p.content.trim().length > 40;
+            if (def && p.updatedBy === 'system' && p.version < def.version) {
+              const prevHistory = Array.isArray(p.history) ? p.history : [];
+              return {
+                ...def,
+                history: hasContent
+                  ? [
+                      {
+                        version: p.version,
+                        title: p.title,
+                        summary: p.summary,
+                        content: p.content,
+                        effectiveDate: p.effectiveDate,
+                        updatedAt: p.updatedAt,
+                        updatedBy: p.updatedBy,
+                      },
+                      ...prevHistory,
+                    ].slice(0, 15)
+                  : prevHistory,
+              };
+            }
+            return {
+              ...p,
+              content: hasContent ? p.content : def?.content || p.content,
+              history: Array.isArray(p.history) ? p.history : [],
+            };
+          })
+        : [];
+      const existingPolicySlugs = new Set(mergedPolicies.map((p) => p.slug));
+      for (const def of DEFAULT_LEGAL_POLICIES) {
+        if (!existingPolicySlugs.has(def.slug)) {
+          mergedPolicies.push({ ...def, history: [] });
+        }
+      }
+      mergedPolicies.sort((a, b) => a.sortOrder - b.sortOrder);
+
+      cachedState = {
+        ...initial,
+        ...parsed,
+        movies: mergedMovies,
+        settings: mergedSettings,
+        banners: Array.isArray(parsed.banners) && parsed.banners.length > 0 ? parsed.banners : initial.banners,
+        bannerSettings: parsed.bannerSettings ? { ...initial.bannerSettings, ...parsed.bannerSettings } : initial.bannerSettings,
+        adBookings: Array.isArray(parsed.adBookings) ? parsed.adBookings : [],
+        policies: mergedPolicies,
+        services: Array.isArray(parsed.services) && parsed.services.length > 0 ? parsed.services : initial.services,
+      };
       return cachedState;
     }
   } catch {
@@ -835,6 +1157,7 @@ export function sanitizeUser(user: StoredUser) {
     status: user.status,
     createdAt: user.createdAt,
     subscription: getActiveSubscription(user.id),
+    policyConsent: user.policyConsent || null,
   };
 }
 

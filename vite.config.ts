@@ -3,12 +3,83 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      VitePWA({
+        registerType: 'autoUpdate',
+        includeAssets: ['apple-touch-icon.png', 'assets/aistudio/VJ_EMMA_c90328c3.png'],
+        manifest: {
+          name: 'VJ Emma True Light Production',
+          short_name: 'VJ EMMA',
+          description: 'The Pride of Luo — watch and download Luo translated movies, series, and studio services on vjemma.site.',
+          theme_color: '#3B0764',
+          background_color: '#0D061A',
+          display: 'standalone',
+          orientation: 'portrait-primary',
+          start_url: '/',
+          scope: '/',
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/robots\.txt$/, /^\/sitemap\.xml$/],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          runtimeCaching: [
+            {
+              urlPattern: /^\/api\//i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/vjemma-upload\.piwantonny\.workers\.dev\//i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/pub-[a-z0-9]+\.r2\.dev\/.*\.(mp4|mkv|webm|m3u8|ts)/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\.(png|jpg|jpeg|webp|svg|gif)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'vjemma-images',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
+        },
+      }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Crown,
-  Info,
-  Play,
-  Search,
-  Tv,
-} from 'lucide-react';
+import { Crown, Search } from 'lucide-react';
 import type {
   Advertisement,
+  BannerCarouselSettings,
+  BusinessService,
   Category,
+  LegalPolicy,
   Movie,
   MovieRequest,
   NotificationItem,
   PaymentGatewayConfig,
   PaymentRecord,
+  PromotionalBanner as PromotionalBannerItem,
   SubscriptionPlan,
   UserProfile,
   WatchProgressItem,
@@ -30,10 +26,33 @@ import { SubscriptionModal } from './components/SubscriptionModal';
 import { MovieDetailView } from './components/MovieDetailView';
 import { AccountView } from './components/AccountView';
 import { AdminDashboard } from './components/AdminDashboard';
+import { LegalPolicyView } from './components/LegalPolicyView';
+import { ServicesSection } from './components/ServicesSection';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { CategorySlider } from './components/CategorySlider';
+import { PromotionalBanner } from './components/PromotionalBanner';
+import { AdBookingModal } from './components/AdBookingModal';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
+
+const DEFAULT_BANNER_SETTINGS: BannerCarouselSettings = {
+  heightPreset: 'large',
+  autoSlide: true,
+  slideIntervalSeconds: 6,
+  showArrows: true,
+  showDots: true,
+  transition: 'fade',
+  defaultDisplayMode: 'contain',
+  defaultBackgroundStyle: 'blur',
+  weeklyAdPriceUgx: 15000,
+};
 
 type AppRoute =
   | { view: 'home' }
   | { view: 'movie'; slug: string }
+  | { view: 'services' }
+  | { view: 'advertise' }
+  | { view: 'legal'; slug: string }
   | { view: 'account' }
   | { view: 'admin' };
 
@@ -41,6 +60,10 @@ function parseLocation(): AppRoute {
   const path = window.location.pathname;
   if (path === '/admin' || path.startsWith('/admin/')) return { view: 'admin' };
   if (path === '/account') return { view: 'account' };
+  if (path === '/advertise' || path.startsWith('/advertise/')) return { view: 'advertise' };
+  if (path === '/services' || path.startsWith('/services/')) return { view: 'services' };
+  const legalMatch = path.match(/^\/legal\/([^/?#]+)/);
+  if (legalMatch) return { view: 'legal', slug: decodeURIComponent(legalMatch[1]) };
   const movMatch = path.match(/^\/movie\/([^/?#]+)/);
   if (movMatch) return { view: 'movie', slug: decodeURIComponent(movMatch[1]) };
   return { view: 'home' };
@@ -57,6 +80,10 @@ export default function App() {
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [gateways, setGateways] = useState<PaymentGatewayConfig[]>([]);
   const [ads, setAds] = useState<Advertisement[]>([]);
+  const [banners, setBanners] = useState<PromotionalBannerItem[]>([]);
+  const [bannerSettings, setBannerSettings] = useState<BannerCarouselSettings>(DEFAULT_BANNER_SETTINGS);
+  const [policies, setPolicies] = useState<LegalPolicy[]>([]);
+  const [services, setServices] = useState<BusinessService[]>([]);
 
   // Auth state (Bearer token kept strictly in JS memory per security best practices)
   const [token, setToken] = useState<string | null>(null);
@@ -70,12 +97,14 @@ export default function App() {
   const [sessions, setSessions] = useState<{ id: string; deviceLabel: string; ipAddress: string; createdAt: string }[]>([]);
 
   // UI controls
-  const [heroIdx, setHeroIdx] = useState(0);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'newest' | 'popular' | 'title'>('newest');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSubModal, setShowSubModal] = useState(false);
+  const [showAdModal, setShowAdModal] = useState(false);
+  const [cookieOpenSignal, setCookieOpenSignal] = useState(0);
   const [preselectedPlanId, setPreselectedPlanId] = useState<string | undefined>(undefined);
   const [showFormatLab, setShowFormatLab] = useState(false);
 
@@ -101,6 +130,10 @@ export default function App() {
       setPlans(data.plans || []);
       setGateways(data.gateways || []);
       setAds(data.advertisements || []);
+      setBanners(data.banners || []);
+      if (data.bannerSettings) setBannerSettings({ ...DEFAULT_BANNER_SETTINGS, ...data.bannerSettings });
+      setPolicies(data.policies || []);
+      setServices(data.services || []);
     } finally {
       setLoading(false);
     }
@@ -126,21 +159,24 @@ export default function App() {
     loadBootstrap();
   }, []);
 
-  const featuredMovies = useMemo(
-    () => movies.filter((m) => m.isFeatured).slice(0, 4),
-    [movies]
-  );
-
   useEffect(() => {
-    if (featuredMovies.length <= 1 || route.view !== 'home') return;
-    const timer = setInterval(() => {
-      setHeroIdx((i) => (i + 1) % featuredMovies.length);
-    }, 7500);
-    return () => clearInterval(timer);
-  }, [featuredMovies.length, route.view]);
+    const baseTitle = 'VJ Emma True Light Production – The Pride of Luo';
+    if (route.view === 'home') {
+      document.title = baseTitle;
+    } else if (route.view === 'services') {
+      document.title = 'Studio & Business Services | VJ Emma True Light Production';
+    } else if (route.view === 'advertise') {
+      document.title = `Advertise With Us (${formatUgx(bannerSettings.weeklyAdPriceUgx)}/week) | VJ Emma True Light Production`;
+    } else if (route.view === 'movie') {
+      const matched = movies.find((m) => m.slug === route.slug || m.id === route.slug);
+      if (matched) document.title = `${matched.title} | VJ Emma True Light Production`;
+    } else if (route.view === 'account') {
+      document.title = 'My Account | VJ Emma True Light Production';
+    }
+  }, [route, movies, bannerSettings.weeklyAdPriceUgx]);
 
   const filteredMovies = useMemo(() => {
-    return movies.filter((m) => {
+    const matched = movies.filter((m) => {
       if (typeFilter !== 'all' && m.contentType !== typeFilter) return false;
       if (activeCategory !== 'all' && !m.categories.includes(activeCategory)) return false;
       if (searchQuery.trim()) {
@@ -154,7 +190,12 @@ export default function App() {
       }
       return true;
     });
-  }, [movies, typeFilter, activeCategory, searchQuery]);
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'popular') return (b.viewsCount || 0) - (a.viewsCount || 0);
+      if (sortBy === 'title') return a.title.localeCompare(b.title);
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [movies, typeFilter, activeCategory, searchQuery, sortBy]);
 
   const trendingMovies = useMemo(() => movies.filter((m) => m.isTrending), [movies]);
 
@@ -209,14 +250,13 @@ export default function App() {
     );
   }
 
-  const activeHero = featuredMovies[heroIdx] || movies[0];
   const currentMovie =
     route.view === 'movie'
       ? movies.find((m) => m.slug === route.slug || m.id === route.slug) || movies[0]
       : null;
 
   return (
-    <div className="min-h-screen bg-[#0D061A] text-[#F8FAFC]">
+    <div className="min-h-screen w-full overflow-x-clip bg-[#0D061A] text-[#F8FAFC]">
       {/* Strict 3-Zone Top Bar Contract (NO /admin link here!) */}
       <header className="sticky top-0 z-40 border-b border-[#A78BFA]/15 bg-[#0D061A]/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
@@ -271,6 +311,12 @@ export default function App() {
               Series
             </button>
             <button
+              onClick={() => navigate({ view: 'services' }, '/services')}
+              className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Services
+            </button>
+            <button
               onClick={() => {
                 navigate({ view: 'home' }, '/');
                 setTimeout(() => document.getElementById('plans')?.scrollIntoView({ behavior: 'smooth' }), 60);
@@ -278,15 +324,6 @@ export default function App() {
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Plans
-            </button>
-            <button
-              onClick={() => {
-                navigate({ view: 'home' }, '/');
-                setTimeout(() => document.getElementById('channels')?.scrollIntoView({ behavior: 'smooth' }), 60);
-              }}
-              className="hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Channels
             </button>
           </nav>
 
@@ -328,6 +365,35 @@ export default function App() {
             navigate({ view: 'home' }, '/');
           }}
         />
+      ) : route.view === 'legal' ? (
+        <LegalPolicyView
+          policies={policies}
+          activeSlug={route.slug}
+          supportEmail={settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}
+          supportPhone={settings?.supportPhone || '+256 776 043 203'}
+          secondarySupportPhone={settings?.secondarySupportPhone || '+256 779 818 746'}
+          onSelectPolicy={(slug) => navigate({ view: 'legal', slug }, `/legal/${slug}`)}
+          onBack={() => navigate({ view: 'home' }, '/')}
+          onOpenAdvertise={() => setShowAdModal(true)}
+        />
+      ) : route.view === 'advertise' ? (
+        <AdBookingModal
+          standalone={true}
+          weeklyPriceUgx={bannerSettings.weeklyAdPriceUgx}
+          supportPhone={settings?.supportPhone || '+256 776 043 203'}
+          secondarySupportPhone={settings?.secondarySupportPhone || '+256 779 818 746'}
+          supportEmail={settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}
+          onOpenPolicy={() => navigate({ view: 'legal', slug: 'advertising-promotional-policy' }, '/legal/advertising-promotional-policy')}
+        />
+      ) : route.view === 'services' ? (
+        <ServicesSection
+          services={services}
+          supportPhone={settings?.supportPhone || '+256 776 043 203'}
+          secondarySupportPhone={settings?.secondarySupportPhone || '+256 779 818 746'}
+          supportEmail={settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}
+          standalone={true}
+          onBackHome={() => navigate({ view: 'home' }, '/')}
+        />
       ) : route.view === 'movie' && currentMovie ? (
         <MovieDetailView
           movie={currentMovie}
@@ -348,95 +414,31 @@ export default function App() {
         />
       ) : (
         <main>
-          {/* Featured Cinematic Hero Slider */}
-          {activeHero && (
-            <section className="relative overflow-hidden border-b border-[#A78BFA]/15">
-              <div className="relative min-h-[460px] w-full sm:min-h-[540px]">
-                <img
-                  src={activeHero.bannerUrl || activeHero.posterUrl || '/src/assets/images/hero_luo_epic_1798572404740.jpg'}
-                  alt={activeHero.title}
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 h-full w-full object-cover object-center"
-                />
-                {/* Deep royal-purple gradient scrim preserving brand identity & WCAG AA readability */}
-                <div className="absolute inset-0 bg-gradient-to-r from-[#0D061A]/95 via-[#1D0B3B]/80 to-[#2E1065]/35" />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0D061A] via-transparent to-transparent" />
-
-                <div className="relative mx-auto flex min-h-[460px] max-w-7xl flex-col justify-end px-4 pb-12 pt-16 sm:min-h-[540px] sm:px-6 sm:pb-16">
-                  <div className="max-w-2xl">
-                    <p className="text-xs font-semibold text-[#E5C158]">
-                      The Pride of Luo · {activeHero.language} · {activeHero.releaseYear} · {formatDuration(activeHero.durationMinutes)}
-                    </p>
-                    <h1 className="mt-2 font-display text-4xl font-extrabold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-6xl">
-                      {activeHero.title}
-                    </h1>
-                    <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#DDD6FE] sm:text-base">
-                      {activeHero.description}
-                    </p>
-
-                    <div className="mt-6 flex flex-wrap items-center gap-3">
-                      <button
-                        onClick={() => navigate({ view: 'movie', slug: activeHero.slug }, `/movie/${activeHero.slug}`)}
-                        className="flex items-center gap-2 rounded-xl bg-[#7C3AED] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#6D28D9]"
-                      >
-                        <Play className="h-4 w-4" />
-                        Watch Now
-                      </button>
-                      <button
-                        onClick={() => {
-                          setShowFormatLab(true);
-                          setTimeout(() => document.getElementById('format-lab')?.scrollIntoView({ behavior: 'smooth' }), 60);
-                        }}
-                        className="flex items-center gap-2 rounded-xl border border-[#A78BFA]/40 bg-[#160B2C]/80 px-5 py-3 text-sm font-medium text-white backdrop-blur-sm hover:bg-[#281450]"
-                      >
-                        <Tv className="h-4 w-4 text-[#E5C158]" />
-                        Any-Format Player
-                      </button>
-                      <button
-                        onClick={() => navigate({ view: 'movie', slug: activeHero.slug }, `/movie/${activeHero.slug}`)}
-                        className="flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium text-[#DDD6FE] hover:text-white"
-                      >
-                        <Info className="h-4 w-4" />
-                        Details
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Hero slide switcher */}
-                  {featuredMovies.length > 1 && (
-                    <div className="mt-8 flex items-center gap-3">
-                      <button
-                        onClick={() => setHeroIdx((i) => (i - 1 + featuredMovies.length) % featuredMovies.length)}
-                        aria-label="Previous featured movie"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#160B2C]/80 text-white hover:bg-[#7C3AED]"
-                      >
-                        <ChevronLeft className="h-4 w-4" />
-                      </button>
-                      <div className="flex items-center gap-1.5">
-                        {featuredMovies.map((m, i) => (
-                          <button
-                            key={m.id}
-                            aria-label={`Show ${m.title}`}
-                            onClick={() => setHeroIdx(i)}
-                            className={`h-1.5 rounded-full transition-all ${
-                              i === heroIdx ? 'w-7 bg-[#E5C158]' : 'w-2 bg-white/35 hover:bg-white/60'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                      <button
-                        onClick={() => setHeroIdx((i) => (i + 1) % featuredMovies.length)}
-                        aria-label="Next featured movie"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#160B2C]/80 text-white hover:bg-[#7C3AED]"
-                      >
-                        <ChevronRight className="h-4 w-4" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
+          {/* Large Clean Promotional Banner Carousel (No heavy text/descriptions over artwork) */}
+          <PromotionalBanner
+            banners={banners}
+            settings={bannerSettings}
+            onNavigateInternal={(path) => {
+              const movMatch = path.match(/^\/movie\/([^/?#]+)/);
+              if (movMatch) {
+                navigate({ view: 'movie', slug: decodeURIComponent(movMatch[1]) }, path);
+              } else if (path === '/services' || path.startsWith('/services/')) {
+                navigate({ view: 'services' }, '/services');
+              } else if (path === '/advertise' || path.startsWith('/advertise/')) {
+                navigate({ view: 'advertise' }, '/advertise');
+              } else if (path.startsWith('/legal/')) {
+                const slug = path.replace(/^\/legal\//, '').split(/[?#]/)[0];
+                navigate({ view: 'legal', slug: decodeURIComponent(slug) }, path);
+              } else {
+                navigate({ view: 'home' }, '/');
+              }
+            }}
+            onOpenAdvertise={() => setShowAdModal(true)}
+            onOpenFormatPlayer={() => {
+              setShowFormatLab(true);
+              setTimeout(() => document.getElementById('format-lab')?.scrollIntoView({ behavior: 'smooth' }), 60);
+            }}
+          />
 
           {/* Quiet announcement ribbon */}
           {settings?.announcement && (
@@ -517,39 +519,44 @@ export default function App() {
                   Showing {filteredMovies.length} title{filteredMovies.length === 1 ? '' : 's'}
                 </p>
               </div>
-              <div className="relative w-full md:w-80">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A78BFA]" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search movies, dramas, Luo..."
-                  className="w-full rounded-xl border border-[#A78BFA]/25 bg-[#160B2C] py-2.5 pl-9 pr-3 text-sm text-white placeholder-[#94A3B8] focus:border-[#7C3AED] focus:outline-none"
-                />
+              <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:w-auto">
+                <select
+                  aria-label="Sort movies"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'newest' | 'popular' | 'title')}
+                  className="rounded-xl border border-[#A78BFA]/25 bg-[#160B2C] px-3 py-2.5 text-xs font-medium text-[#DDD6FE] focus:border-[#7C3AED] focus:outline-none"
+                >
+                  <option value="newest">Sort: Newest</option>
+                  <option value="popular">Sort: Most Watched</option>
+                  <option value="title">Sort: Title A–Z</option>
+                </select>
+                <div className="relative w-full sm:w-72">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A78BFA]" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search movies, dramas, Luo..."
+                    className="w-full rounded-xl border border-[#A78BFA]/25 bg-[#160B2C] py-2.5 pl-9 pr-14 text-sm text-white placeholder-[#94A3B8] focus:border-[#7C3AED] focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#C4B5FD] hover:bg-[#281450] hover:text-white"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* Interactive category buttons */}
-            <div className="no-scrollbar mb-6 flex items-center gap-2 overflow-x-auto pb-2">
-              <button
-                onClick={() => setActiveCategory('all')}
-                className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeCategory === 'all' ? 'bg-[#7C3AED] text-white' : 'bg-[#160B2C] text-[#C4B5FD] hover:bg-[#281450]'
-                }`}
-              >
-                All Categories
-              </button>
-              {categories.map((cat) => (
-                <button
-                  key={cat.id}
-                  onClick={() => setActiveCategory(cat.slug)}
-                  className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    activeCategory === cat.slug ? 'bg-[#7C3AED] text-white' : 'bg-[#160B2C] text-[#C4B5FD] hover:bg-[#281450]'
-                  }`}
-                >
-                  {cat.name}
-                </button>
-              ))}
-            </div>
+            {/* Horizontal scrollable category slider with desktop arrows & mobile swipe */}
+            <CategorySlider
+              categories={categories}
+              activeCategory={activeCategory}
+              onSelectCategory={(slug) => setActiveCategory(slug)}
+            />
 
             {filteredMovies.length === 0 ? (
               <div className="rounded-2xl border border-[#A78BFA]/20 bg-[#160B2C] p-10 text-center">
@@ -664,6 +671,14 @@ export default function App() {
             </div>
           </section>
 
+          {/* Studio & Business Services (Audio, Video, Computer Training, Secretarial) */}
+          <ServicesSection
+            services={services}
+            supportPhone={settings?.supportPhone || '+256 776 043 203'}
+            secondarySupportPhone={settings?.secondarySupportPhone || '+256 779 818 746'}
+            supportEmail={settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}
+          />
+
           {/* Official Social Platforms Hub */}
           <div id="channels">
             {settings?.socialLinks && <SocialChannelsSection links={settings.socialLinks} />}
@@ -671,34 +686,126 @@ export default function App() {
         </main>
       )}
 
-      {/* Quiet Footer (zero /admin link) */}
-      <footer className="mt-12 border-t border-[#A78BFA]/15 bg-[#0A0414] py-10">
-        <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 px-4 sm:flex-row sm:items-center sm:px-6">
-          <div className="flex items-center gap-3.5">
-            <img
-              src="/assets/aistudio/VJ_EMMA_c90328c3.png"
-              alt="VJ Emma True Light Production"
-              className="h-12 w-12 shrink-0 object-contain"
-            />
-            <div>
-              <p className="font-display text-base font-bold text-white">
-                VJ Emma True Light Production <span className="text-[#E5C158]">– The Pride of Luo</span>
-              </p>
-              <p className="mt-1 text-xs text-[#94A3B8]">
-                {settings?.domain || 'https://vjemma.site'} · WhatsApp / Call: {settings?.supportPhone || '0776043203'} · Payments powered by IntesaPay &amp; GoSentePay
-              </p>
+      {/* Structured Footer with all 12 Legal & Policy Pages (zero /admin link) */}
+      <footer className="mt-12 border-t border-[#A78BFA]/15 bg-[#0A0414] py-12 print:hidden">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="grid grid-cols-1 gap-8 md:grid-cols-[1.3fr_1fr_1fr_1fr]">
+            <div className="flex items-start gap-3.5">
+              <img
+                src="/assets/aistudio/VJ_EMMA_c90328c3.png"
+                alt="VJ Emma True Light Production"
+                className="h-12 w-12 shrink-0 object-contain"
+              />
+              <div>
+                <p className="font-display text-base font-bold text-white">
+                  VJ Emma True Light Production
+                </p>
+                <p className="text-xs font-medium text-[#E5C158]">The Pride of Luo</p>
+                <p className="mt-2 text-xs leading-relaxed text-[#94A3B8]">
+                  {settings?.domain || 'https://vjemma.site'} · Main WhatsApp: {settings?.supportPhone || '+256 776 043 203'}
+                  {settings?.secondarySupportPhone ? ` · Line 2: ${settings.secondarySupportPhone}` : ''} · Payments via IntesaPay &amp; GoSentePay.
+                </p>
+                <div className="mt-3">
+                  <PWAInstallButton compact={true} />
+                </div>
+              </div>
+            </div>
+
+            <div className="text-xs">
+              <p className="mb-2.5 font-semibold text-white">Privacy &amp; Payments</p>
+              <ul className="space-y-1.5 text-[#C4B5FD]">
+                {policies
+                  .filter((p) =>
+                    [
+                      'privacy-policy',
+                      'cookie-policy',
+                      'data-protection-rights',
+                      'subscription-payment-policy',
+                      'refund-cancellation-policy',
+                      'advertising-promotional-policy',
+                    ].includes(p.slug)
+                  )
+                  .map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ view: 'legal', slug: p.slug }, `/legal/${p.slug}`)}
+                        className="text-left hover:text-white"
+                      >
+                        {p.title}
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+
+            <div className="text-xs">
+              <p className="mb-2.5 font-semibold text-white">Terms &amp; Rules</p>
+              <ul className="space-y-1.5 text-[#C4B5FD]">
+                {policies
+                  .filter((p) =>
+                    [
+                      'terms-and-conditions',
+                      'copyright-ip-policy',
+                      'streaming-downloading-rules',
+                      'acceptable-use-policy',
+                      'disclaimer',
+                      'contact-support-policy',
+                    ].includes(p.slug)
+                  )
+                  .map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ view: 'legal', slug: p.slug }, `/legal/${p.slug}`)}
+                        className="text-left hover:text-white"
+                      >
+                        {p.title}
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+
+            <div className="text-xs">
+              <p className="mb-2.5 font-semibold text-white">Explore</p>
+              <ul className="space-y-1.5 text-[#C4B5FD]">
+                <li>
+                  <button type="button" onClick={() => navigate({ view: 'advertise' }, '/advertise')} className="font-semibold text-[#E5C158] hover:text-white">
+                    Advertise ({formatUgx(bannerSettings.weeklyAdPriceUgx)}/wk)
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => navigate({ view: 'services' }, '/services')} className="hover:text-white">
+                    Studio &amp; Business Services
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => setShowSubModal(true)} className="hover:text-white">
+                    Subscription Plans
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => setCookieOpenSignal((n) => n + 1)} className="hover:text-white">
+                    Cookie Preferences
+                  </button>
+                </li>
+                <li>
+                  <a href={`mailto:${settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}`} className="hover:text-white">
+                    Customer Support
+                  </a>
+                </li>
+                <li>
+                  <a href="/sitemap.xml" className="hover:text-white">
+                    Sitemap
+                  </a>
+                </li>
+              </ul>
             </div>
           </div>
-          <div className="flex flex-wrap gap-4 text-xs text-[#C4B5FD]">
-            <a href={`mailto:${settings?.supportEmail || 'support@vjemma.site'}`} className="hover:text-white">
-              Support
-            </a>
-            <button onClick={() => setShowSubModal(true)} className="hover:text-white">
-              Subscriptions
-            </button>
-            <a href="/sitemap.xml" className="hover:text-white">
-              Sitemap
-            </a>
+
+          <div className="mt-8 border-t border-[#A78BFA]/10 pt-5 text-center text-[11px] text-[#94A3B8]">
+            © {new Date().getFullYear()} VJ Emma True Light Production – The Pride of Luo. All rights reserved.
           </div>
         </div>
       </footer>
@@ -730,6 +837,26 @@ export default function App() {
           onClose={() => setShowSubModal(false)}
         />
       )}
+
+      {showAdModal && (
+        <AdBookingModal
+          weeklyPriceUgx={bannerSettings.weeklyAdPriceUgx}
+          supportPhone={settings?.supportPhone || '+256 776 043 203'}
+          secondarySupportPhone={settings?.secondarySupportPhone || '+256 779 818 746'}
+          supportEmail={settings?.supportEmail || 'vjemmaoffical22000@gmail.com'}
+          onClose={() => setShowAdModal(false)}
+          onOpenPolicy={() => {
+            setShowAdModal(false);
+            navigate({ view: 'legal', slug: 'advertising-promotional-policy' }, '/legal/advertising-promotional-policy');
+          }}
+        />
+      )}
+
+      <CookieConsentBanner
+        openSignal={cookieOpenSignal}
+        onOpenCookiePolicy={() => navigate({ view: 'legal', slug: 'cookie-policy' }, '/legal/cookie-policy')}
+      />
+      <OfflineIndicator />
     </div>
   );
 }

@@ -25,14 +25,44 @@ import {
   verifyPassword,
 } from './server/store';
 import { buildOtpAuthUri, generateBase32Secret, verifyTotpCode } from './server/totp';
-import { initiateGatewayDeposit, verifyGatewayTransaction } from './server/payments';
+import {
+  initiateGatewayDeposit,
+  testGatewayConnection,
+  verifyGatewayTransaction,
+  verifyIntesaPayWebhookSignature,
+} from './server/payments';
+import {
+  createPresignedR2DownloadUrl,
+  extractR2KeyFromUrl,
+  type R2S3Config,
+  testR2S3Connection,
+} from './server/r2S3';
 import type { PaymentRecord } from './src/types';
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '4mb' }));
+app.use(
+  express.json({
+    limit: '4mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  })
+);
+
+function getConfiguredR2Config(): R2S3Config | null {
+  const db = getDb();
+  const vault = db.vault || {};
+  const accountId = decryptSecret(vault.r2AccountId?.encrypted || '') || process.env.R2_ACCOUNT_ID || '';
+  const accessKeyId = decryptSecret(vault.r2AccessKeyId?.encrypted || '') || process.env.R2_ACCESS_KEY_ID || '';
+  const secretAccessKey = decryptSecret(vault.r2SecretAccessKey?.encrypted || '') || process.env.R2_SECRET_ACCESS_KEY || '';
+  const bucketName = (db.settings.r2BucketName || process.env.R2_BUCKET_NAME || 'vjemma-movies').trim();
+  const publicUrl = (db.settings.r2PublicMediaUrl || process.env.R2_PUBLIC_MEDIA_URL || '').trim();
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName) return null;
+  return { accountId, accessKeyId, secretAccessKey, bucketName, publicUrl };
+}
 
 // Security headers (no X-Frame-Options to stay compatible with AI Studio preview iframe)
 app.use((_req, res, next) => {
@@ -152,11 +182,19 @@ app.get('/sitemap.xml', (_req, res) => {
   const base = db.settings.domain.replace(/\/$/, '') || 'https://vjemma.site';
   const urls = [
     `<url><loc>${base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+    `<url><loc>${base}/services</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>`,
+    `<url><loc>${base}/advertise</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>`,
     ...db.movies
       .filter((m) => m.isPublished)
       .map(
         (m) =>
           `<url><loc>${base}/movie/${encodeURIComponent(m.slug)}</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>`
+      ),
+    ...db.policies
+      .filter((p) => p.isPublished)
+      .map(
+        (p) =>
+          `<url><loc>${base}/legal/${encodeURIComponent(p.slug)}</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>`
       ),
   ];
   res
@@ -169,6 +207,16 @@ app.get('/sitemap.xml', (_req, res) => {
 app.get('/api/bootstrap', (_req, res) => {
   const db = getDb();
   const publishedMovies = db.movies.filter((m) => m.isPublished);
+  const nowMs = Date.now();
+  const activeBanners = [...(db.banners || [])]
+    .filter((b) => {
+      if (!b.isActive) return false;
+      if (b.startsAt && new Date(b.startsAt).getTime() > nowMs) return false;
+      if (b.endsAt && new Date(b.endsAt).getTime() < nowMs) return false;
+      return true;
+    })
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
   res.json({
     settings: db.settings,
     categories: db.categories.filter((c) => c.isVisible).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -176,8 +224,19 @@ app.get('/api/bootstrap', (_req, res) => {
     gateways: db.gateways.filter((g) => g.isEnabled).map(sanitizeGateway),
     movies: publishedMovies,
     advertisements: db.advertisements.filter((a) => a.isEnabled),
+    banners: activeBanners,
+    bannerSettings: db.bannerSettings,
     publicNotifications: db.notifications.filter((n) => n.userId === null).slice(0, 5),
+    policies: [...db.policies].filter((p) => p.isPublished).sort((a, b) => a.sortOrder - b.sortOrder),
+    services: [...db.services].filter((s) => s.isEnabled).sort((a, b) => a.sortOrder - b.sortOrder),
   });
+});
+
+app.get('/api/policies/:slug', (req, res) => {
+  const db = getDb();
+  const policy = db.policies.find((p) => p.slug === req.params.slug && p.isPublished);
+  if (!policy) return res.status(404).json({ error: 'Policy page not found.' });
+  res.json({ policy });
 });
 
 app.get('/api/movies/:slug', (req, res) => {
@@ -210,6 +269,109 @@ app.post('/api/ads/:id/click', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/banners/:id/click', (req, res) => {
+  const db = getDb();
+  const banner = (db.banners || []).find((b) => b.id === req.params.id);
+  if (banner) {
+    banner.clicks = (banner.clicks || 0) + 1;
+    saveDb();
+  }
+  res.json({ ok: true });
+});
+
+function isSafeDestinationUrl(url: string): boolean {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/') || trimmed.startsWith('#')) return true;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeImageSource(url: string): boolean {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed.length <= 3_500_000;
+  }
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+// Public Paid Banner Advertising Booking Enquiry (manual review & payment confirmation required)
+app.post('/api/ads/bookings', rateLimit('ad_booking', 8, 60_000), (req, res) => {
+  const schema = z.object({
+    advertiserName: z.string().min(2).max(120),
+    businessName: z.string().min(2).max(140),
+    phone: z.string().min(7).max(24),
+    email: z.string().email().max(120).optional().or(z.literal('')),
+    imageUrl: z.string().max(3_600_000).optional().default(''),
+    destinationUrl: z.string().max(500).optional().default(''),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    durationWeeks: z.number().int().min(1).max(52),
+    description: z.string().min(5).max(1000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please complete all required advertising booking fields (valid start date & duration in weeks).' });
+  }
+  if (parsed.data.imageUrl && !isSafeImageSource(parsed.data.imageUrl)) {
+    return res.status(400).json({ error: 'Invalid banner image format or size (use PNG, JPG, or WebP up to 2.5 MB).' });
+  }
+  if (!isSafeDestinationUrl(parsed.data.destinationUrl)) {
+    return res.status(400).json({ error: 'Destination link must start with https://, http://, or /' });
+  }
+
+  const db = getDb();
+  const weeklyPrice = db.bannerSettings?.weeklyAdPriceUgx || 15000;
+  const totalPrice = weeklyPrice * parsed.data.durationWeeks;
+  const now = new Date().toISOString();
+
+  const booking = {
+    id: makeId('adb'),
+    advertiserName: parsed.data.advertiserName.trim(),
+    businessName: parsed.data.businessName.trim(),
+    phone: parsed.data.phone.trim(),
+    email: (parsed.data.email || '').trim().toLowerCase(),
+    imageUrl: parsed.data.imageUrl.trim(),
+    destinationUrl: parsed.data.destinationUrl.trim(),
+    startDate: parsed.data.startDate,
+    durationWeeks: parsed.data.durationWeeks,
+    weeklyPriceUgx: weeklyPrice,
+    totalPriceUgx: totalPrice,
+    description: parsed.data.description.trim(),
+    status: 'pending' as const,
+    paymentStatus: 'unpaid' as const,
+    paymentRef: '',
+    adminNote: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (!db.adBookings) db.adBookings = [];
+  db.adBookings.unshift(booking);
+  logAudit('public_enquiry', 'AD_BOOKING_CREATED', booking.id, `${booking.businessName} requested ${booking.durationWeeks}w (UGX ${totalPrice.toLocaleString()})`);
+  saveDb();
+
+  res.status(201).json({
+    booking: {
+      id: booking.id,
+      status: booking.status,
+      paymentStatus: booking.paymentStatus,
+      totalPriceUgx: booking.totalPriceUgx,
+      weeklyPriceUgx: booking.weeklyPriceUgx,
+    },
+    message: `Booking enquiry received (${booking.durationWeeks} week(s) · UGX ${totalPrice.toLocaleString()}). Our team will review your advert and confirm payment before publishing.`,
+  });
+});
+
 // ---------- CUSTOMER AUTHENTICATION ----------
 
 app.post('/api/auth/register', rateLimit('register', 10, 60_000), (req, res) => {
@@ -218,10 +380,17 @@ app.post('/api/auth/register', rateLimit('register', 10, 60_000), (req, res) => 
     phone: z.string().min(9).max(20),
     email: z.string().email().max(120),
     password: z.string().min(6).max(120),
+    termsAccepted: z.boolean().refine((v) => v === true, {
+      message: 'Please read and accept the Terms and Conditions and Privacy Policy to create an account.',
+    }),
+    marketingOptIn: z.boolean().optional().default(false),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Please fill in a valid name, phone number, email, and password (6+ characters).' });
+    const firstIssue = parsed.error.issues[0]?.message;
+    return res.status(400).json({
+      error: firstIssue || 'Please fill in a valid name, phone number, email, password (6+ characters), and accept the Terms & Conditions.',
+    });
   }
   const db = getDb();
   const emailLower = parsed.data.email.trim().toLowerCase();
@@ -233,6 +402,10 @@ app.post('/api/auth/register', rateLimit('register', 10, 60_000), (req, res) => 
     return res.status(409).json({ error: 'An account with this phone number already exists.' });
   }
 
+  const termsPol = db.policies.find((p) => p.slug === 'terms-and-conditions');
+  const privacyPol = db.policies.find((p) => p.slug === 'privacy-policy');
+  const nowIso = new Date().toISOString();
+
   const user: StoredUser = {
     id: makeId('usr'),
     name: parsed.data.name.trim(),
@@ -240,7 +413,13 @@ app.post('/api/auth/register', rateLimit('register', 10, 60_000), (req, res) => 
     email: emailLower,
     passwordHash: hashPassword(parsed.data.password),
     status: 'active',
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    policyConsent: {
+      termsVersion: termsPol?.version || 1,
+      privacyVersion: privacyPol?.version || 1,
+      acceptedAt: nowIso,
+      marketingOptIn: Boolean(parsed.data.marketingOptIn),
+    },
   };
   db.users.push(user);
   db.notifications.unshift({
@@ -487,7 +666,7 @@ app.post('/api/requests', requireUser, (req, res) => {
 
 // ---------- PROTECTED STREAMING & DOWNLOAD AUTHORIZATION ----------
 
-app.post('/api/stream/authorize', requireUser, (req, res) => {
+app.post('/api/stream/authorize', requireUser, async (req, res) => {
   const schema = z.object({
     movieId: z.string().min(1),
     episodeId: z.string().optional(),
@@ -517,16 +696,37 @@ app.post('/api/stream/authorize', requireUser, (req, res) => {
   const episode = parsed.data.episodeId ? movie.episodes?.find((e) => e.id === parsed.data.episodeId) : undefined;
   const renditions = episode?.renditions || movie.renditions;
 
+  let downloadUrl: string | undefined;
+  let downloadNotice: string | undefined;
+  if (parsed.data.action === 'download') {
+    const r2Cfg = getConfiguredR2Config();
+    const rawTarget = movie.r2Key || renditions[0]?.url || '';
+    const r2Key = rawTarget ? extractR2KeyFromUrl(rawTarget, db.settings.r2PublicMediaUrl) : '';
+    if (r2Cfg && r2Key && !/^https?:\/\//i.test(r2Key)) {
+      try {
+        downloadUrl = await createPresignedR2DownloadUrl(r2Cfg, {
+          key: r2Key,
+          fileName: `${movie.title}${episode ? ` - S${episode.seasonNumber}E${episode.episodeNumber}` : ''}`,
+          expiresSeconds: 900,
+        });
+        downloadNotice = 'Secure 15-minute Cloudflare R2 download link generated.';
+      } catch {
+        downloadNotice = 'Authorized for download. Direct R2 signing failed — verify R2 Vault credentials in /admin.';
+      }
+    } else {
+      downloadNotice =
+        'Short-lived download link authorized (valid 15 minutes). Add Cloudflare R2 API keys in /admin → R2 & Secrets Vault for signed private object downloads.';
+    }
+  }
+
   res.json({
     authorized: true,
     expiresAt,
     accessToken,
     action: parsed.data.action,
     renditions,
-    downloadNotice:
-      parsed.data.action === 'download'
-        ? 'Short-lived download link authorized (valid 15 minutes). Connect live R2 signing keys in production for private object URLs.'
-        : undefined,
+    downloadUrl,
+    downloadNotice,
   });
 });
 
@@ -677,12 +877,32 @@ app.post('/api/payments/:id/sandbox-verify', requireUser, (req, res) => {
   res.json({ payment, subscription: getActiveSubscription(authUser.id) });
 });
 
-// Official webhook receivers (idempotent, always respond HTTP 200 promptly, then cross-verify via provider API)
-app.post('/api/payments/webhooks/:provider', (req, res) => {
-  const provider = String(req.params.provider || '').toLowerCase();
+// Official webhook receivers (idempotent, HMAC check for IntesaPay when secret configured, respond HTTP 200 promptly, then cross-verify via provider API)
+function handlePaymentWebhook(req: Request, res: Response, providerOverride?: string): void {
+  const provider = String(providerOverride || req.params.provider || '').toLowerCase();
   const db = getDb();
   const body = (req.body || {}) as Record<string, unknown>;
-  const ref = String(body.ref || body.reference || body.api_ref || '').trim();
+  const nested = body.data && typeof body.data === 'object' ? (body.data as Record<string, unknown>) : {};
+  const ref = String(
+    body.merchantReference || nested.merchantReference || body.ref || body.reference || body.api_ref || ''
+  ).trim();
+
+  const gwConfig = db.gateways.find((g) => g.providerKey === provider);
+  if (provider === 'intesapay' && gwConfig?.encryptedWebhookSecret) {
+    const signingSecret = decryptSecret(gwConfig.encryptedWebhookSecret);
+    const sigHeader = String(
+      req.headers['x-intesapay-signature'] ||
+        req.headers['x-webhook-signature'] ||
+        req.headers['intesapay-signature'] ||
+        ''
+    );
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody || JSON.stringify(body);
+    if (signingSecret && sigHeader && !verifyIntesaPayWebhookSignature(rawBody, sigHeader, signingSecret)) {
+      logAudit('webhook_verifier', 'WEBHOOK_SIGNATURE_REJECTED', ref || provider, 'Invalid IntesaPay HMAC-SHA256 signature.');
+      res.status(401).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+  }
 
   const eventId = makeId('wh');
   db.webhookEvents.unshift({
@@ -695,7 +915,7 @@ app.post('/api/payments/webhooks/:provider', (req, res) => {
   });
   saveDb();
 
-  // Respond HTTP 200 immediately as required by GoSentePay & standard mobile money webhooks
+  // Respond HTTP 200 immediately as required by GoSentePay, IntesaPay & standard mobile money webhooks
   res.status(200).json({ received: true });
 
   // Asynchronous server-side cross-verification — never trust webhook payload alone
@@ -732,7 +952,12 @@ app.post('/api/payments/webhooks/:provider', (req, res) => {
       }
     });
   }
-});
+}
+
+app.post('/api/payments/webhooks/:provider', (req, res) => handlePaymentWebhook(req, res));
+// Legacy callback aliases preserved from piwantonny-ops/vjemma-site
+app.post('/api/gosentepay/callback', (req, res) => handlePaymentWebhook(req, res, 'gosentepay'));
+app.post('/api/intesapay/callback', (req, res) => handlePaymentWebhook(req, res, 'intesapay'));
 
 // ---------- ADMIN ACCESS (HIDDEN /admin ROUTE) ----------
 
@@ -925,6 +1150,9 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     requests: db.movieRequests,
     comments: db.comments,
     advertisements: db.advertisements,
+    banners: [...(db.banners || [])].sort((a, b) => a.sortOrder - b.sortOrder),
+    bannerSettings: db.bannerSettings,
+    adBookings: db.adBookings || [],
     uploads: db.uploads.map((u) => ({
       id: u.id,
       filename: u.filename,
@@ -940,7 +1168,9 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     })),
     settings: db.settings,
     vaultStatus: getVaultStatus(),
-    auditLogs: db.auditLogs.slice(0, 50),
+    policies: [...db.policies].sort((a, b) => a.sortOrder - b.sortOrder),
+    services: [...db.services].sort((a, b) => a.sortOrder - b.sortOrder),
+    auditLogs: db.auditLogs.slice(0, 80),
   });
 });
 
@@ -1223,16 +1453,19 @@ app.patch('/api/admin/gateways/:providerKey', requireAdmin, (req, res) => {
   res.json({ gateway: sanitizeGateway(gw) });
 });
 
-app.post('/api/admin/gateways/:providerKey/test', requireAdmin, (req, res) => {
+app.post('/api/admin/gateways/:providerKey/test', requireAdmin, async (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
   const db = getDb();
   const gw = db.gateways.find((g) => g.providerKey === req.params.providerKey);
   if (!gw) return res.status(404).json({ error: 'Gateway not found.' });
+  const result = await testGatewayConnection(gw);
   gw.lastTestAt = new Date().toISOString();
-  gw.lastTestStatus = gw.hasApiKey
-    ? `Ready (${gw.mode} credentials encrypted on server)`
-    : `Sandbox Preview Ready — paste ${gw.displayName} API key to test live endpoint`;
+  gw.lastTestStatus = result.ok
+    ? `✓ ${result.message}${result.details ? ` (${result.details})` : ''}`
+    : result.message;
+  logAudit(authAdmin.email, 'GATEWAY_TEST', gw.providerKey, `${result.ok ? 'OK' : 'WARN'}: ${result.message}`);
   saveDb();
-  res.json({ gateway: sanitizeGateway(gw), message: gw.lastTestStatus });
+  res.json({ ok: result.ok, gateway: sanitizeGateway(gw), message: gw.lastTestStatus });
 });
 
 app.post('/api/admin/gateways/:providerKey/disconnect', requireAdmin, (req, res) => {
@@ -1297,6 +1530,20 @@ app.delete('/api/admin/vault/:key', requireAdmin, (req, res) => {
     saveDb();
   }
   res.json({ vaultStatus: getVaultStatus() });
+});
+
+app.post('/api/admin/r2/test', requireAdmin, async (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const cfg = getConfiguredR2Config();
+  if (!cfg) {
+    return res.status(400).json({
+      ok: false,
+      message: 'Save your Cloudflare R2 Account ID, Access Key ID, and Secret Access Key in the Secrets Vault below first.',
+    });
+  }
+  const result = await testR2S3Connection(cfg);
+  logAudit(authAdmin.email, 'R2_TEST', cfg.bucketName, `${result.ok ? 'OK' : 'FAIL'}: ${result.message}`);
+  res.status(result.ok ? 200 : 400).json(result);
 });
 
 // Admin Customers & Subscriptions
@@ -1419,12 +1666,14 @@ app.patch('/api/admin/settings', requireAdmin, (req, res) => {
     'announcement',
     'supportEmail',
     'supportPhone',
+    'secondarySupportPhone',
     'seoTitle',
     'seoDescription',
     'emailProvider',
     'emailFrom',
     'r2BucketName',
     'r2PublicMediaUrl',
+    'r2UploadWorkerUrl',
     'r2UploadPrefix',
     'socialLinks',
   ];
@@ -1437,6 +1686,363 @@ app.patch('/api/admin/settings', requireAdmin, (req, res) => {
   logAudit(authAdmin.email, 'SETTINGS_UPDATE', 'website_settings', 'Updated platform & social settings.');
   saveDb();
   res.json({ settings: db.settings });
+});
+
+// Admin Legal & Policies Editor (with Version History + Restore + Audit Log)
+app.patch('/api/admin/policies/:id', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    title: z.string().min(2).max(160).optional(),
+    summary: z.string().min(5).max(400).optional(),
+    content: z.string().min(10).max(30000).optional(),
+    effectiveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    isPublished: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Please enter valid policy details and YYYY-MM-DD effective date.' });
+  const db = getDb();
+  const policy = db.policies.find((p) => p.id === req.params.id);
+  if (!policy) return res.status(404).json({ error: 'Policy not found.' });
+
+  // Save previous version snapshot before applying edit
+  if (!Array.isArray(policy.history)) policy.history = [];
+  policy.history.unshift({
+    version: policy.version,
+    title: policy.title,
+    summary: policy.summary,
+    content: policy.content,
+    effectiveDate: policy.effectiveDate,
+    updatedAt: policy.updatedAt,
+    updatedBy: policy.updatedBy,
+  });
+  if (policy.history.length > 20) policy.history.length = 20;
+
+  if (parsed.data.title !== undefined) policy.title = parsed.data.title.trim();
+  if (parsed.data.summary !== undefined) policy.summary = parsed.data.summary.trim();
+  if (parsed.data.content !== undefined) policy.content = parsed.data.content.trim();
+  if (parsed.data.effectiveDate !== undefined) policy.effectiveDate = parsed.data.effectiveDate;
+  if (parsed.data.isPublished !== undefined) policy.isPublished = parsed.data.isPublished;
+  policy.version += 1;
+  policy.updatedAt = new Date().toISOString();
+  policy.updatedBy = authAdmin.email;
+
+  logAudit(authAdmin.email, 'POLICY_UPDATE', policy.slug, `Updated "${policy.title}" (v${policy.version}, published=${policy.isPublished})`);
+  saveDb();
+  res.json({ policy });
+});
+
+app.post('/api/admin/policies/:id/restore', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({ version: z.number().int().min(1) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid version number.' });
+  const db = getDb();
+  const policy = db.policies.find((p) => p.id === req.params.id);
+  if (!policy) return res.status(404).json({ error: 'Policy not found.' });
+  const snapshot = (policy.history || []).find((h) => h.version === parsed.data.version);
+  if (!snapshot) return res.status(404).json({ error: 'Selected version snapshot was not found.' });
+
+  if (!Array.isArray(policy.history)) policy.history = [];
+  policy.history.unshift({
+    version: policy.version,
+    title: policy.title,
+    summary: policy.summary,
+    content: policy.content,
+    effectiveDate: policy.effectiveDate,
+    updatedAt: policy.updatedAt,
+    updatedBy: policy.updatedBy,
+  });
+  if (policy.history.length > 20) policy.history.length = 20;
+
+  policy.title = snapshot.title;
+  policy.summary = snapshot.summary;
+  policy.content = snapshot.content;
+  policy.effectiveDate = snapshot.effectiveDate;
+  policy.version += 1;
+  policy.updatedAt = new Date().toISOString();
+  policy.updatedBy = authAdmin.email;
+
+  logAudit(authAdmin.email, 'POLICY_RESTORE', policy.slug, `Restored v${snapshot.version} into new v${policy.version}`);
+  saveDb();
+  res.json({ policy });
+});
+
+// Admin Banner & Advertisement Management
+app.patch('/api/admin/banner-settings', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    heightPreset: z.enum(['standard', 'large', 'cinema']).optional(),
+    autoSlide: z.boolean().optional(),
+    slideIntervalSeconds: z.number().int().min(3).max(30).optional(),
+    showArrows: z.boolean().optional(),
+    showDots: z.boolean().optional(),
+    transition: z.enum(['slide', 'fade']).optional(),
+    defaultDisplayMode: z.enum(['contain', 'cover', 'custom']).optional(),
+    defaultBackgroundStyle: z.enum(['blur', 'solid_purple', 'solid_dark']).optional(),
+    weeklyAdPriceUgx: z.number().int().min(1000).max(5_000_000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid banner carousel settings.' });
+  const db = getDb();
+  db.bannerSettings = { ...db.bannerSettings, ...parsed.data };
+  logAudit(authAdmin.email, 'BANNER_SETTINGS_UPDATE', 'banner_settings', `Updated carousel settings (height=${db.bannerSettings.heightPreset}, auto=${db.bannerSettings.autoSlide}, weeklyPrice=${db.bannerSettings.weeklyAdPriceUgx})`);
+  saveDb();
+  res.json({ bannerSettings: db.bannerSettings });
+});
+
+app.post('/api/admin/banners', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    title: z.string().min(1).max(160),
+    type: z.enum(['movie_promo', 'business_promo', 'announcement', 'paid_ad']).default('movie_promo'),
+    desktopImageUrl: z.string().min(1).max(3_600_000),
+    mobileImageUrl: z.string().max(3_600_000).optional().default(''),
+    destinationUrl: z.string().max(500).optional().default(''),
+    displayMode: z.enum(['contain', 'cover', 'custom']).optional(),
+    backgroundStyle: z.enum(['blur', 'solid_purple', 'solid_dark']).optional(),
+    positionX: z.number().min(0).max(100).optional().default(50),
+    positionY: z.number().min(0).max(100).optional().default(50),
+    sortOrder: z.number().int().min(0).max(999).optional(),
+    durationSeconds: z.number().int().min(3).max(60).optional(),
+    startsAt: z.string().max(40).optional().default(''),
+    endsAt: z.string().max(40).optional().default(''),
+    isActive: z.boolean().optional().default(true),
+    advertiserName: z.string().max(120).optional().default(''),
+    businessName: z.string().max(140).optional().default(''),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Please provide a banner title and image.' });
+  if (!isSafeImageSource(parsed.data.desktopImageUrl)) {
+    return res.status(400).json({ error: 'Desktop image must be a valid URL or PNG/JPG/WebP image under 2.5 MB.' });
+  }
+  if (parsed.data.mobileImageUrl && !isSafeImageSource(parsed.data.mobileImageUrl)) {
+    return res.status(400).json({ error: 'Mobile image must be a valid URL or PNG/JPG/WebP image under 2.5 MB.' });
+  }
+  if (!isSafeDestinationUrl(parsed.data.destinationUrl)) {
+    return res.status(400).json({ error: 'Destination link must start with https://, http://, /, or #.' });
+  }
+
+  const db = getDb();
+  if (!db.banners) db.banners = [];
+  const now = new Date().toISOString();
+  const banner = {
+    id: makeId('bnr'),
+    title: parsed.data.title.trim(),
+    type: parsed.data.type,
+    desktopImageUrl: parsed.data.desktopImageUrl.trim(),
+    mobileImageUrl: parsed.data.mobileImageUrl.trim() || undefined,
+    destinationUrl: parsed.data.destinationUrl.trim(),
+    displayMode: parsed.data.displayMode || db.bannerSettings.defaultDisplayMode || 'contain',
+    backgroundStyle: parsed.data.backgroundStyle || db.bannerSettings.defaultBackgroundStyle || 'blur',
+    positionX: parsed.data.positionX,
+    positionY: parsed.data.positionY,
+    sortOrder: parsed.data.sortOrder ?? db.banners.length + 1,
+    durationSeconds: parsed.data.durationSeconds ?? db.bannerSettings.slideIntervalSeconds ?? 6,
+    startsAt: parsed.data.startsAt.trim() || undefined,
+    endsAt: parsed.data.endsAt.trim() || undefined,
+    isActive: parsed.data.isActive,
+    advertiserName: parsed.data.advertiserName.trim() || undefined,
+    businessName: parsed.data.businessName.trim() || undefined,
+    clicks: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.banners.push(banner);
+  logAudit(authAdmin.email, 'BANNER_CREATE', banner.id, `Created banner "${banner.title}" (${banner.type})`);
+  saveDb();
+  res.status(201).json({ banner });
+});
+
+app.patch('/api/admin/banners/:id', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    title: z.string().min(1).max(160).optional(),
+    type: z.enum(['movie_promo', 'business_promo', 'announcement', 'paid_ad']).optional(),
+    desktopImageUrl: z.string().min(1).max(3_600_000).optional(),
+    mobileImageUrl: z.string().max(3_600_000).optional(),
+    destinationUrl: z.string().max(500).optional(),
+    displayMode: z.enum(['contain', 'cover', 'custom']).optional(),
+    backgroundStyle: z.enum(['blur', 'solid_purple', 'solid_dark']).optional(),
+    positionX: z.number().min(0).max(100).optional(),
+    positionY: z.number().min(0).max(100).optional(),
+    sortOrder: z.number().int().min(0).max(999).optional(),
+    durationSeconds: z.number().int().min(3).max(60).optional(),
+    startsAt: z.string().max(40).optional(),
+    endsAt: z.string().max(40).optional(),
+    isActive: z.boolean().optional(),
+    advertiserName: z.string().max(120).optional(),
+    businessName: z.string().max(140).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid banner update fields.' });
+  const db = getDb();
+  const banner = (db.banners || []).find((b) => b.id === req.params.id);
+  if (!banner) return res.status(404).json({ error: 'Banner not found.' });
+
+  if (parsed.data.desktopImageUrl !== undefined && !isSafeImageSource(parsed.data.desktopImageUrl)) {
+    return res.status(400).json({ error: 'Invalid desktop image source.' });
+  }
+  if (parsed.data.mobileImageUrl && !isSafeImageSource(parsed.data.mobileImageUrl)) {
+    return res.status(400).json({ error: 'Invalid mobile image source.' });
+  }
+  if (parsed.data.destinationUrl !== undefined && !isSafeDestinationUrl(parsed.data.destinationUrl)) {
+    return res.status(400).json({ error: 'Destination link must start with https://, http://, /, or #.' });
+  }
+
+  Object.assign(banner, {
+    ...parsed.data,
+    ...(parsed.data.startsAt !== undefined ? { startsAt: parsed.data.startsAt.trim() || undefined } : {}),
+    ...(parsed.data.endsAt !== undefined ? { endsAt: parsed.data.endsAt.trim() || undefined } : {}),
+    ...(parsed.data.mobileImageUrl !== undefined ? { mobileImageUrl: parsed.data.mobileImageUrl.trim() || undefined } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+  logAudit(authAdmin.email, 'BANNER_UPDATE', banner.id, `Updated banner "${banner.title}" (active=${banner.isActive})`);
+  saveDb();
+  res.json({ banner });
+});
+
+app.delete('/api/admin/banners/:id', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const db = getDb();
+  const banner = (db.banners || []).find((b) => b.id === req.params.id);
+  if (!banner) return res.status(404).json({ error: 'Banner not found.' });
+  db.banners = db.banners.filter((b) => b.id !== req.params.id);
+  logAudit(authAdmin.email, 'BANNER_DELETE', banner.id, `Deleted banner "${banner.title}" (R2 media untouched).`);
+  saveDb();
+  res.json({ ok: true });
+});
+
+// Admin Paid Advertising Bookings (Review, Manual Payment Confirmation, Schedule, Renew, Expire)
+app.patch('/api/admin/ad-bookings/:id', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    status: z.enum(['pending', 'approved', 'rejected', 'expired']).optional(),
+    paymentStatus: z.enum(['unpaid', 'confirmed']).optional(),
+    paymentRef: z.string().max(120).optional(),
+    adminNote: z.string().max(600).optional(),
+    imageUrl: z.string().max(3_600_000).optional(),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    durationWeeks: z.number().int().min(1).max(52).optional(),
+    renewExtraWeeks: z.number().int().min(1).max(52).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid advertising booking update.' });
+  const db = getDb();
+  const booking = (db.adBookings || []).find((b) => b.id === req.params.id);
+  if (!booking) return res.status(404).json({ error: 'Advertising booking not found.' });
+
+  if (parsed.data.imageUrl !== undefined) {
+    if (parsed.data.imageUrl && !isSafeImageSource(parsed.data.imageUrl)) {
+      return res.status(400).json({ error: 'Invalid image URL or data.' });
+    }
+    booking.imageUrl = parsed.data.imageUrl.trim();
+  }
+  if (parsed.data.paymentStatus !== undefined) booking.paymentStatus = parsed.data.paymentStatus;
+  if (parsed.data.paymentRef !== undefined) booking.paymentRef = parsed.data.paymentRef.trim();
+  if (parsed.data.adminNote !== undefined) booking.adminNote = parsed.data.adminNote.trim();
+  if (parsed.data.startDate !== undefined) booking.startDate = parsed.data.startDate;
+  if (parsed.data.durationWeeks !== undefined) {
+    booking.durationWeeks = parsed.data.durationWeeks;
+    booking.totalPriceUgx = booking.weeklyPriceUgx * booking.durationWeeks;
+  }
+  if (parsed.data.renewExtraWeeks) {
+    booking.durationWeeks += parsed.data.renewExtraWeeks;
+    booking.totalPriceUgx = booking.weeklyPriceUgx * booking.durationWeeks;
+    booking.status = 'approved';
+  }
+  if (parsed.data.status !== undefined) booking.status = parsed.data.status;
+
+  // Enforce strict rule: NEVER auto-publish an ad unless approved AND payment is confirmed AND image exists
+  if (booking.status === 'approved' && booking.paymentStatus !== 'confirmed') {
+    return res.status(400).json({
+      error: 'Confirm payment receipt first before approving and activating a paid customer advertisement.',
+    });
+  }
+
+  booking.updatedAt = new Date().toISOString();
+
+  // Compute start & expiry window
+  const startMs = new Date(`${booking.startDate}T00:00:00+03:00`).getTime();
+  const endMs = startMs + booking.durationWeeks * 7 * 24 * 60 * 60 * 1000;
+  const startsAtIso = Number.isFinite(startMs) ? new Date(startMs).toISOString() : new Date().toISOString();
+  const endsAtIso = Number.isFinite(endMs) ? new Date(endMs).toISOString() : new Date(Date.now() + 7 * 86400_000).toISOString();
+
+  if (booking.status === 'approved' && booking.paymentStatus === 'confirmed' && booking.imageUrl) {
+    const existingBanner = booking.bannerId ? db.banners.find((b) => b.id === booking.bannerId) : undefined;
+    if (existingBanner) {
+      existingBanner.desktopImageUrl = booking.imageUrl;
+      existingBanner.destinationUrl = booking.destinationUrl;
+      existingBanner.startsAt = startsAtIso;
+      existingBanner.endsAt = endsAtIso;
+      existingBanner.isActive = true;
+      existingBanner.updatedAt = booking.updatedAt;
+    } else {
+      const newBanner = {
+        id: makeId('bnr'),
+        title: `${booking.businessName} (Sponsored)`,
+        type: 'paid_ad' as const,
+        desktopImageUrl: booking.imageUrl,
+        destinationUrl: booking.destinationUrl,
+        displayMode: db.bannerSettings.defaultDisplayMode || 'contain',
+        backgroundStyle: db.bannerSettings.defaultBackgroundStyle || 'blur',
+        positionX: 50,
+        positionY: 50,
+        sortOrder: db.banners.length + 1,
+        durationSeconds: db.bannerSettings.slideIntervalSeconds || 6,
+        startsAt: startsAtIso,
+        endsAt: endsAtIso,
+        isActive: true,
+        advertiserName: booking.advertiserName,
+        businessName: booking.businessName,
+        adRequestId: booking.id,
+        clicks: 0,
+        createdAt: booking.updatedAt,
+        updatedAt: booking.updatedAt,
+      };
+      db.banners.push(newBanner);
+      booking.bannerId = newBanner.id;
+    }
+  } else if ((booking.status === 'rejected' || booking.status === 'expired') && booking.bannerId) {
+    const linked = db.banners.find((b) => b.id === booking.bannerId);
+    if (linked) {
+      linked.isActive = false;
+      linked.updatedAt = booking.updatedAt;
+    }
+  }
+
+  logAudit(
+    authAdmin.email,
+    'AD_BOOKING_UPDATE',
+    booking.id,
+    `${booking.businessName}: status=${booking.status}, payment=${booking.paymentStatus}, ref=${booking.paymentRef || 'none'}`
+  );
+  saveDb();
+  res.json({ booking });
+});
+
+// Admin Business Services Editor (Audio, Video, Computer Training, Secretarial)
+app.patch('/api/admin/services/:id', requireAdmin, (req, res) => {
+  const { authAdmin } = req as Request & { authAdmin: StoredAdmin };
+  const schema = z.object({
+    title: z.string().min(2).max(120).optional(),
+    tagline: z.string().min(2).max(200).optional(),
+    description: z.string().min(5).max(1200).optional(),
+    highlights: z.array(z.string().min(1).max(160)).max(10).optional(),
+    pricingNote: z.string().max(160).optional(),
+    turnaround: z.string().max(160).optional(),
+    contactCta: z.string().max(80).optional(),
+    isEnabled: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid business service fields.' });
+  const db = getDb();
+  const service = db.services.find((s) => s.id === req.params.id);
+  if (!service) return res.status(404).json({ error: 'Service not found.' });
+
+  Object.assign(service, parsed.data);
+  logAudit(authAdmin.email, 'SERVICE_UPDATE', service.slug, `Updated service "${service.title}"`);
+  saveDb();
+  res.json({ service });
 });
 
 // Admin 5 MiB Resumable Multipart Upload Coordination (R2-compatible)
@@ -1562,33 +2168,76 @@ app.get('/api/admin/backup', requireAdmin, (_req, res) => {
     movies: db.movies,
     plans: db.plans,
     settings: db.settings,
+    policies: db.policies,
+    services: db.services,
+    banners: db.banners,
+    bannerSettings: db.bannerSettings,
+    adBookings: db.adBookings,
     subscriptions: db.subscriptions,
     payments: db.payments,
   });
 });
 
-// ---------- SERVER-SIDE OPEN GRAPH INJECTION FOR /movie/:slug ----------
+// ---------- SERVER-SIDE OPEN GRAPH INJECTION FOR /movie/:slug, /legal/:slug, /services ----------
 
 function injectOpenGraph(html: string, reqPath: string): string {
-  const match = reqPath.match(/^\/movie\/([^/?#]+)/);
-  if (!match) return html;
-  const slug = decodeURIComponent(match[1]);
-  const movie = getDb().movies.find((m) => m.slug === slug);
-  if (!movie) return html;
-
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const title = esc(`${movie.title} (${movie.releaseYear}) — VJ Emma True Light Production`);
-  const desc = esc(movie.description.slice(0, 180));
-  const img = esc(movie.posterUrl || movie.bannerUrl || '/assets/aistudio/VJ_EMMA_c90328c3.png');
-  const url = esc(`https://vjemma.site/movie/${movie.slug}`);
+  const applyMeta = (title: string, desc: string, img: string, url: string) =>
+    html
+      .replace(/<title>.*?<\/title>/i, `<title>${esc(title)}</title>`)
+      .replace(/<meta property="og:title" content=".*?"\s*\/>/i, `<meta property="og:title" content="${esc(title)}" />`)
+      .replace(/<meta property="og:description" content=".*?"\s*\/>/i, `<meta property="og:description" content="${esc(desc)}" />`)
+      .replace(/<meta property="og:image" content=".*?"\s*\/>/i, `<meta property="og:image" content="${esc(img)}" />`)
+      .replace(/<meta property="og:url" content=".*?"\s*\/>/i, `<meta property="og:url" content="${esc(url)}" />`);
 
-  return html
-    .replace(/<title>.*?<\/title>/i, `<title>${title}</title>`)
-    .replace(/<meta property="og:title" content=".*?"\s*\/>/i, `<meta property="og:title" content="${title}" />`)
-    .replace(/<meta property="og:description" content=".*?"\s*\/>/i, `<meta property="og:description" content="${desc}" />`)
-    .replace(/<meta property="og:image" content=".*?"\s*\/>/i, `<meta property="og:image" content="${img}" />`)
-    .replace(/<meta property="og:url" content=".*?"\s*\/>/i, `<meta property="og:url" content="${url}" />`);
+  const movieMatch = reqPath.match(/^\/movie\/([^/?#]+)/);
+  if (movieMatch) {
+    const slug = decodeURIComponent(movieMatch[1]);
+    const movie = getDb().movies.find((m) => m.slug === slug);
+    if (movie) {
+      return applyMeta(
+        `${movie.title} (${movie.releaseYear}) — VJ Emma True Light Production`,
+        movie.description.slice(0, 180),
+        movie.posterUrl || movie.bannerUrl || '/assets/aistudio/VJ_EMMA_c90328c3.png',
+        `https://vjemma.site/movie/${movie.slug}`
+      );
+    }
+  }
+
+  const legalMatch = reqPath.match(/^\/legal\/([^/?#]+)/);
+  if (legalMatch) {
+    const slug = decodeURIComponent(legalMatch[1]);
+    const policy = getDb().policies.find((p) => p.slug === slug && p.isPublished);
+    if (policy) {
+      return applyMeta(
+        `${policy.title} — VJ Emma True Light Production`,
+        policy.summary.slice(0, 180),
+        '/assets/aistudio/VJ_EMMA_c90328c3.png',
+        `https://vjemma.site/legal/${policy.slug}`
+      );
+    }
+  }
+
+  if (reqPath === '/advertise' || reqPath.startsWith('/advertise/')) {
+    return applyMeta(
+      'Advertise With Us — UGX 15,000 / Week Banner | VJ Emma True Light Production',
+      'Promote your business, event, music release, or campaign on the VJ Emma True Light Production homepage banner at UGX 15,000 per week.',
+      '/assets/aistudio/VJ_EMMA_c90328c3.png',
+      'https://vjemma.site/advertise'
+    );
+  }
+
+  if (reqPath === '/services' || reqPath.startsWith('/services/')) {
+    return applyMeta(
+      'Audio, Video, Computer Training & Secretarial Services — VJ Emma True Light',
+      'Professional audio production, video production, computer training, and secretarial services from VJ Emma True Light Production in Uganda.',
+      '/assets/aistudio/VJ_EMMA_c90328c3.png',
+      'https://vjemma.site/services'
+    );
+  }
+
+  return html;
 }
 
 async function start() {
